@@ -24,6 +24,13 @@ var errReadBudget = errors.New("response exceeds the content limit; use paginate
 
 type contentUsage struct{ decks, cards, bytes int64 }
 
+// Existing fields may predate the limits. Allow metadata/review changes and
+// reductions, but never grow an oversized field or transfer its allowance to
+// another field. Callers read the owned row under their transaction lock.
+func fieldBytesAllow(previous, next, limit int) bool {
+	return next <= limit || next <= previous
+}
+
 // Include tombstones so delete/recreate cannot evade retained storage limits.
 // Callers hold the shared account advisory transaction lock across both reads.
 func readContentUsage(ctx context.Context, tx *sql.Tx, user any) (contentUsage, error) {

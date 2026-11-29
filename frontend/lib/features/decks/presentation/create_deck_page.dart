@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/router.dart';
 import '../data/data_sync_service.dart';
 import '../data/deck_repository.dart';
+import '../model/content_text_limits.dart';
 
 class CreateDeckPage extends ConsumerStatefulWidget {
   const CreateDeckPage({super.key});
@@ -167,9 +168,10 @@ class _CreateDeckPageState extends ConsumerState<CreateDeckPage> {
                     controller: _descriptionController,
                     enabled: !_loading,
                     maxLines: 4,
+                    validator: ContentTextLimits.descriptionError,
                     decoration: learningInputDecoration(
                       'Description (optional)',
-                    ),
+                    ).copyWith(errorMaxLines: 3),
                   ),
                   const SizedBox(height: 12),
                   const Divider(height: 32),

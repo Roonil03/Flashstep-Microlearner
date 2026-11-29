@@ -27,16 +27,18 @@ func (e *syncInputError) Error() string { return e.message }
 func invalidSync(message string) error  { return &syncInputError{message} }
 
 type deckRevision struct {
-	version int
-	owner   uuid.UUID
-	updated time.Time
-	deleted bool
+	version          int
+	owner            uuid.UUID
+	updated          time.Time
+	deleted          bool
+	descriptionBytes int
 }
 type cardRevision struct {
-	version           int
-	deck, owner       uuid.UUID
-	updated           time.Time
-	deleted, reviewed bool
+	version               int
+	deck, owner           uuid.UUID
+	updated               time.Time
+	deleted, reviewed     bool
+	frontBytes, backBytes int
 }
 type logReference struct{ user, card uuid.UUID }
 
@@ -118,14 +120,14 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 		return err
 	}
 	deckState := map[uuid.UUID]deckRevision{}
-	rows, err := tx.QueryContext(ctx, `SELECT id,user_id,updated_at,is_deleted,version FROM decks WHERE id=ANY($1::uuid[]) OR id IN(SELECT deck_id FROM cards WHERE id=ANY($2::uuid[]))`, pq.Array(deckIDs), pq.Array(cardIDs))
+	rows, err := tx.QueryContext(ctx, `SELECT id,user_id,updated_at,is_deleted,version,octet_length(COALESCE(description,'')) FROM decks WHERE id=ANY($1::uuid[]) OR id IN(SELECT deck_id FROM cards WHERE id=ANY($2::uuid[]))`, pq.Array(deckIDs), pq.Array(cardIDs))
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id uuid.UUID
 		var d deckRevision
-		if err = rows.Scan(&id, &d.owner, &d.updated, &d.deleted, &d.version); err != nil {
+		if err = rows.Scan(&id, &d.owner, &d.updated, &d.deleted, &d.version, &d.descriptionBytes); err != nil {
 			rows.Close()
 			return err
 		}
@@ -144,7 +146,7 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 	}
 	cardState := map[uuid.UUID]cardRevision{}
 	counts := map[uuid.UUID]int{}
-	rows, err = tx.QueryContext(ctx, `SELECT c.id,c.deck_id,d.user_id,c.updated_at,c.is_deleted,c.version,
+	rows, err = tx.QueryContext(ctx, `SELECT c.id,c.deck_id,d.user_id,c.updated_at,c.is_deleted,c.version,octet_length(c.front),octet_length(c.back),
  EXISTS(SELECT 1 FROM review_logs rl WHERE rl.card_id=c.id AND rl.user_id=$1)
 	 FROM cards c JOIN decks d ON d.id=c.deck_id WHERE c.deck_id=ANY($2::uuid[]) OR c.id=ANY($3::uuid[])`, user, pq.Array(deletedDeckIDs), pq.Array(cardIDs))
 	if err != nil {
@@ -153,7 +155,7 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 	for rows.Next() {
 		var id uuid.UUID
 		var c cardRevision
-		if err = rows.Scan(&id, &c.deck, &c.owner, &c.updated, &c.deleted, &c.version, &c.reviewed); err != nil {
+		if err = rows.Scan(&id, &c.deck, &c.owner, &c.updated, &c.deleted, &c.version, &c.frontBytes, &c.backBytes, &c.reviewed); err != nil {
 			rows.Close()
 			return err
 		}
@@ -236,7 +238,15 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 		if exists && d.HasUpdatedAt && !d.UpdatedAt.After(old.updated) && !(d.IsDeleted != old.deleted && d.Version > old.version) {
 			continue
 		}
+		descriptionBytes := 0
+		if d.Description != nil {
+			descriptionBytes = len(*d.Description)
+		}
+		if !d.IsDeleted && !fieldBytesAllow(old.descriptionBytes, descriptionBytes, maxDescriptionBytes) {
+			return invalidSync("content text exceeds the field limit")
+		}
 		if d.IsDeleted {
+			descriptionBytes = 0
 			// Tombstones retain identity and revisions, not unbounded incoming text.
 			d.Description = nil
 			d.UpdatedAt = time.Now().UTC()
@@ -246,7 +256,7 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 			// must carry a valid revision that can be uploaded again.
 			d.Version = max(1, old.version)
 		}
-		deckState[d.ID] = deckRevision{d.Version, user, d.UpdatedAt, d.IsDeleted}
+		deckState[d.ID] = deckRevision{version: d.Version, owner: user, updated: d.UpdatedAt, deleted: d.IsDeleted, descriptionBytes: descriptionBytes}
 		acceptedDecks[d.ID] = d
 		if d.IsDeleted {
 			// Only the first accepted cascade sees active child rows. A later deck undo
@@ -302,14 +312,14 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 	for id := range deckState {
 		revisionIDs = append(revisionIDs, id.String())
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT id,user_id,updated_at,is_deleted,version FROM decks WHERE id=ANY($1::uuid[])`, pq.Array(revisionIDs))
+	rows, err = tx.QueryContext(ctx, `SELECT id,user_id,updated_at,is_deleted,version,octet_length(COALESCE(description,'')) FROM decks WHERE id=ANY($1::uuid[])`, pq.Array(revisionIDs))
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id uuid.UUID
 		var d deckRevision
-		if err = rows.Scan(&id, &d.owner, &d.updated, &d.deleted, &d.version); err != nil {
+		if err = rows.Scan(&id, &d.owner, &d.updated, &d.deleted, &d.version, &d.descriptionBytes); err != nil {
 			rows.Close()
 			return err
 		}
@@ -406,6 +416,10 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 		if exists && c.HasUpdatedAt && !c.UpdatedAt.After(old.updated) && !(c.IsDeleted != old.deleted && c.Version > old.version) {
 			continue
 		}
+		if !c.IsDeleted && (!fieldBytesAllow(old.frontBytes, len(c.Front), maxCardTextBytes) ||
+			!fieldBytesAllow(old.backBytes, len(c.Back), maxCardTextBytes)) {
+			return invalidSync("content text exceeds the field limit")
+		}
 		if exists && !old.deleted {
 			counts[old.deck]--
 		}
@@ -423,7 +437,7 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 			c.Version = max(1, old.version)
 		}
 		acceptedCards = append(acceptedCards, c)
-		cardState[c.ID] = cardRevision{c.Version, c.DeckID, user, c.UpdatedAt, c.IsDeleted, old.reviewed}
+		cardState[c.ID] = cardRevision{version: c.Version, deck: c.DeckID, owner: user, updated: c.UpdatedAt, deleted: c.IsDeleted, reviewed: old.reviewed, frontBytes: len(c.Front), backBytes: len(c.Back)}
 		if old.reviewed {
 			impactedCards[c.ID] = true
 		}

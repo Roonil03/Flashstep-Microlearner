@@ -4,6 +4,8 @@ import (
 	"backend/internal/db"
 	"backend/internal/httperror"
 	"backend/internal/httpinput"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -40,10 +42,6 @@ func UpdateDeck(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "title is required"})
 		return
 	}
-	if len(req.Description) > maxDescriptionBytes {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "content text exceeds the field limit"})
-		return
-	}
 	ctx := c.Request.Context()
 	tx, err := db.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -58,6 +56,20 @@ func UpdateDeck(c *gin.Context) {
 	before, err := readContentUsage(ctx, tx, userID)
 	if err != nil {
 		contentFailure(c, err)
+		return
+	}
+
+	var previousDescriptionBytes int
+	if err = tx.QueryRowContext(ctx, `SELECT octet_length(COALESCE(description,'')) FROM decks WHERE id=$1 AND user_id=$2 AND version=$3 AND NOT is_deleted FOR UPDATE`, id, userID, req.Version).Scan(&previousDescriptionBytes); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusConflict, gin.H{"error": "version conflict or deck not found"})
+		} else {
+			httperror.Internal(c, err)
+		}
+		return
+	}
+	if !fieldBytesAllow(previousDescriptionBytes, len(req.Description), maxDescriptionBytes) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "content text exceeds the field limit"})
 		return
 	}
 

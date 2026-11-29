@@ -10,6 +10,7 @@ import '../../../core/storage/app_database.dart' as db;
 import '../../../app/router.dart';
 import '../data/data_sync_service.dart';
 import '../data/deck_repository.dart';
+import '../model/content_text_limits.dart';
 import 'csv_import_page.dart';
 import '../model/csv_import_models.dart';
 
@@ -607,13 +608,16 @@ class _DeckDetailPageState extends ConsumerState<DeckDetailPage> {
                                         'Front',
                                         helperText:
                                             'Write a question or prompt.',
-                                      ),
+                                      ).copyWith(errorMaxLines: 3),
                                       validator: (value) {
                                         if (value == null ||
                                             value.trim().isEmpty) {
                                           return 'Enter the front of the card';
                                         }
-                                        return null;
+                                        return ContentTextLimits.cardError(
+                                          value,
+                                          'Front',
+                                        );
                                       },
                                     ),
                                     const SizedBox(height: 12),
@@ -629,13 +633,16 @@ class _DeckDetailPageState extends ConsumerState<DeckDetailPage> {
                                         'Back',
                                         helperText:
                                             'Write the answer you want to remember.',
-                                      ),
+                                      ).copyWith(errorMaxLines: 3),
                                       validator: (value) {
                                         if (value == null ||
                                             value.trim().isEmpty) {
                                           return 'Enter the back of the card';
                                         }
-                                        return null;
+                                        return ContentTextLimits.cardError(
+                                          value,
+                                          'Back',
+                                        );
                                       },
                                       onFieldSubmitted: (_) {
                                         if (!_loading && !hasReachedLimit) {
@@ -904,7 +911,15 @@ class _DeckEditDialogState extends State<_DeckEditDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _descriptionController,
-                decoration: const InputDecoration(labelText: 'Description'),
+                decoration: const InputDecoration(
+                  labelText: 'Description',
+                  errorMaxLines: 3,
+                ),
+                validator:
+                    (value) => ContentTextLimits.descriptionError(
+                      value,
+                      previous: widget.deck.description,
+                    ),
                 minLines: 2,
                 maxLines: 3,
               ),
@@ -991,25 +1006,39 @@ class _CardEditDialogState extends State<_CardEditDialog> {
             children: [
               TextFormField(
                 controller: _frontController,
-                decoration: const InputDecoration(labelText: 'Front'),
+                decoration: const InputDecoration(
+                  labelText: 'Front',
+                  errorMaxLines: 3,
+                ),
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {
                     return 'Enter the front of the card';
                   }
-                  return null;
+                  return ContentTextLimits.cardError(
+                    value,
+                    'Front',
+                    previous: widget.card.front,
+                  );
                 },
               ),
               const SizedBox(height: 12),
               TextFormField(
                 controller: _backController,
-                decoration: const InputDecoration(labelText: 'Back'),
+                decoration: const InputDecoration(
+                  labelText: 'Back',
+                  errorMaxLines: 3,
+                ),
                 minLines: 3,
                 maxLines: 4,
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {
                     return 'Enter the back of the card';
                   }
-                  return null;
+                  return ContentTextLimits.cardError(
+                    value,
+                    'Back',
+                    previous: widget.card.back,
+                  );
                 },
               ),
             ],

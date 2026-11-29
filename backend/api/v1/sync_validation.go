@@ -74,11 +74,9 @@ func validateSyncRecord(raw map[string]any, entity string) error {
 			}
 		}
 	}
-	// Bound every write path consistently, including older sync clients.
-	if !asBool(raw["is_deleted"]) && ((entity == "deck" && len(asString(raw["description"])) > maxDescriptionBytes) ||
-		(entity == "card" && (len(asString(raw["front"])) > maxCardTextBytes || len(asString(raw["back"])) > maxCardTextBytes))) {
-		return bad
-	}
+	// Field byte limits depend on the owned stored revision. applySyncChanges
+	// checks them after locking and ordering operations, so legacy text can be
+	// retained/reduced and stale retries remain harmless.
 	// PostgreSQL VARCHAR counts Unicode characters.
 	if utf8.RuneCountInString(asString(raw["title"])) > 255 {
 		return bad

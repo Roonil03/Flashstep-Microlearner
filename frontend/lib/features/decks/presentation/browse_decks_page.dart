@@ -10,6 +10,7 @@ import '../../../app/router.dart';
 import '../../../core/storage/app_database.dart' as db;
 import '../data/data_sync_service.dart';
 import '../data/deck_repository.dart';
+import '../model/content_text_limits.dart';
 import 'browse_public_decks_page.dart';
 
 enum _DeckMenuAction { rename, delete }
@@ -504,7 +505,15 @@ class _DeckEditDialogState extends State<_DeckEditDialog> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _descriptionController,
-                decoration: const InputDecoration(labelText: 'Description'),
+                decoration: const InputDecoration(
+                  labelText: 'Description',
+                  errorMaxLines: 3,
+                ),
+                validator:
+                    (value) => ContentTextLimits.descriptionError(
+                      value,
+                      previous: widget.deck.description,
+                    ),
                 minLines: 2,
                 maxLines: 3,
               ),
