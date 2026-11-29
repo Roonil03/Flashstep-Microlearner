@@ -701,7 +701,9 @@ class _AccountSettingsState extends ConsumerState<_AccountSettings> {
 
     if (result == true) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Password updated successfully')),
+        const SnackBar(
+          content: Text('Password updated. Other sessions must sign in again.'),
+        ),
       );
     }
   }
