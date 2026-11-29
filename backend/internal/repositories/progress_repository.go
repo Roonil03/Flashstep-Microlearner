@@ -48,18 +48,11 @@ func (r *ProgressRepository) RecomputeUserCardProgress(ctx context.Context, tx t
 	var total, correct, again, hard, good, easy int
 	var lastRating sql.NullString
 	err = tx.QueryRowContext(ctx, `
-		SELECT
-			COUNT(*) AS total_reviews,
-			COUNT(*) FILTER (WHERE rating <> 'again') AS correct_reviews,
-			COUNT(*) FILTER (WHERE rating = 'again') AS again_count,
-			COUNT(*) FILTER (WHERE rating = 'hard') AS hard_count,
-			COUNT(*) FILTER (WHERE rating = 'good') AS good_count,
-			COUNT(*) FILTER (WHERE rating = 'easy') AS easy_count,
-			(ARRAY_AGG(rating ORDER BY reviewed_at DESC, created_at DESC, id DESC))[1] AS last_rating
-		FROM review_logs
+		SELECT total_reviews,correct_reviews,again_count,hard_count,good_count,easy_count,last_rating
+		FROM review_card_totals
 		WHERE user_id = $1 AND card_id = $2
 	`, userID, cardID).Scan(&total, &correct, &again, &hard, &good, &easy, &lastRating)
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
 	if total == 0 {
@@ -128,10 +121,10 @@ func (r *ProgressRepository) RecomputeDeckProgress(ctx context.Context, tx txRun
 	var lastReviewDate sql.NullTime
 	err := tx.QueryRowContext(ctx, `
 		SELECT
-			COUNT(*) AS total_reviews,
-			COUNT(*) FILTER (WHERE rl.rating <> 'again') AS correct_reviews,
-			MAX(DATE(rl.reviewed_at)) AS last_review_date
-		FROM review_logs rl
+			COALESCE(SUM(rl.total_reviews),0) AS total_reviews,
+			COALESCE(SUM(rl.correct_reviews),0) AS correct_reviews,
+			MAX((rl.last_reviewed_at AT TIME ZONE 'UTC')::date) AS last_review_date
+		FROM review_card_totals rl
 		JOIN cards c ON c.id = rl.card_id
 		JOIN decks d ON d.id = c.deck_id
 		WHERE rl.user_id = $1 AND d.id = $2 AND d.user_id = $1
@@ -141,8 +134,8 @@ func (r *ProgressRepository) RecomputeDeckProgress(ctx context.Context, tx txRun
 	}
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT DISTINCT DATE(rl.reviewed_at) AS day
-		FROM review_logs rl
+		SELECT DISTINCT rl.day
+		FROM review_card_days rl
 		JOIN cards c ON c.id = rl.card_id
 		JOIN decks d ON d.id = c.deck_id
 		WHERE rl.user_id = $1 AND d.id = $2 AND d.user_id = $1

@@ -280,8 +280,8 @@ func (r *AnalyticsRepository) Dashboard(ctx context.Context, userID string, rang
 
 func (r *AnalyticsRepository) userCurrentStreak(ctx context.Context, userID string) (int, error) {
 	rows, err := r.DB.QueryContext(ctx, `
-		SELECT DISTINCT DATE(reviewed_at) AS day
-		FROM review_logs
+		SELECT day
+		FROM review_day_totals
 		WHERE user_id = $1
 		ORDER BY day DESC
 	`, userID)
@@ -403,23 +403,16 @@ func (r *AnalyticsRepository) RefreshUserAnalyticsTx(ctx context.Context, tx *sq
 		)
 		SELECT
 			$1,
-			DATE(reviewed_at) AS day,
-			COUNT(*) AS reviews_count,
-			COUNT(*) FILTER (WHERE rating <> 'again') AS correct_count,
-			COUNT(*) FILTER (WHERE rating = 'again') AS again_count,
-			COUNT(*) FILTER (WHERE rating = 'hard') AS hard_count,
-			COUNT(*) FILTER (WHERE rating = 'good') AS good_count,
-			COUNT(*) FILTER (WHERE rating = 'easy') AS easy_count,
-			COUNT(DISTINCT card_id) AS distinct_cards_reviewed,
-			COALESCE(AVG(previous_interval), 0) AS average_previous_interval,
-			COALESCE(AVG(new_interval), 0) AS average_new_interval,
+			day,reviews_count,correct_count,again_count,hard_count,good_count,easy_count,
+			distinct_cards_reviewed,
+			COALESCE(previous_sum/NULLIF(previous_count,0),0) AS average_previous_interval,
+			COALESCE(new_sum/NULLIF(new_count,0),0) AS average_new_interval,
 			NOW(),
 			NOW()
-		FROM review_logs
+		FROM review_day_totals
 		WHERE user_id = $1
-		  AND reviewed_at >= $2::timestamptz
-		  AND reviewed_at < ($3::date + INTERVAL '1 day')
-		GROUP BY DATE(reviewed_at)
+		  AND day >= $2::date
+		  AND day <= $3::date
 	`, userID, from, asOf); err != nil {
 		return err
 	}

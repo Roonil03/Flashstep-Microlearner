@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// CheckSchema only verifies the existing main schema. Startup never changes DDL.
+// CheckSchema only verifies required schema readiness. Startup never changes DDL.
 func CheckSchema(ctx context.Context, conn *sql.DB) error {
 	rows, err := conn.QueryContext(ctx, `SELECT table_name||'.'||column_name FROM (VALUES
  ('users','is_deleted'),('users','updated_at'),('users','password_hash'),
@@ -15,7 +15,9 @@ func CheckSchema(ctx context.Context, conn *sql.DB) error {
  ('cards','deck_id'),('cards','is_deleted'),('cards','updated_at'),
  ('review_logs','card_id'),('review_logs','user_id'),('review_logs','created_at'),
  ('user_progress','deck_id'),('user_card_progress','card_id'),
- ('analytics_daily_stats','day'),('analytics_rollups','window_days')
+ ('analytics_daily_stats','day'),('analytics_rollups','window_days'),
+ ('review_card_totals','last_id'),('review_card_days','reviews_count'),
+ ('review_day_totals','previous_count')
  ) required(table_name,column_name) WHERE NOT EXISTS(SELECT 1 FROM pg_attribute
  WHERE attrelid=to_regclass(required.table_name) AND attname=required.column_name
  AND attnum>0 AND NOT attisdropped) ORDER BY table_name,column_name`)
@@ -34,8 +36,17 @@ func CheckSchema(ctx context.Context, conn *sql.DB) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	rows.Close()
+	var summariesEnabled bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_trigger
+ WHERE tgrelid=to_regclass('review_logs') AND tgname='trg_review_summaries' AND tgenabled IN ('O','A'))`).Scan(&summariesEnabled); err != nil {
+		return fmt.Errorf("cannot verify review summary maintenance: %w", err)
+	}
+	if !summariesEnabled {
+		missing = append(missing, "review_logs.trg_review_summaries")
+	}
 	if len(missing) > 0 {
-		return fmt.Errorf("database schema is not ready: %s; apply the existing backend/migrations/01_init.sql for a fresh database (startup never runs migrations)", strings.Join(missing, ", "))
+		return fmt.Errorf("database schema is not ready: %s; apply backend/migrations/*.sql in filename order before deploying (startup never runs migrations)", strings.Join(missing, ", "))
 	}
 	return nil
 }

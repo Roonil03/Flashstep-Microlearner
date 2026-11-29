@@ -49,6 +49,26 @@ make frontend-codegen
 ```
 
 ## Local development flows
+### Review summary upgrade
+
+Apply `backend/migrations/02_review_summaries.sql` explicitly before deploying
+the backend that uses review summaries. The existing `make backend-migrate`
+workflow applies SQL files in filename order; fresh Docker databases also apply
+both scripts in that order. Startup verifies the summary tables and maintenance
+trigger and never applies migrations.
+
+Plan a maintenance window for this upgrade: the migration builds an index and
+reconciles existing review history in one transaction, temporarily blocking
+review writes. It retains every history row and rebuilds derived progress and
+daily totals. Reapplying it performs the same reconciliation without adding
+counts twice. Test against a copy of the existing database before rollout.
+
+Deploy the database change first, then the backend. Database triggers maintain
+summaries for both old and new backend writers during a rolling deployment.
+If rolling back the backend, leave these additive tables, index, and triggers
+in place; old writers remain compatible. No frontend update is needed for this
+database change.
+
 > FOR PREVIOUS 1.2.0 USERS:
 ### Upgrade an existing PostgreSQL database to v1.3.0
 

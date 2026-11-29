@@ -21,6 +21,12 @@ The v1.3.0 backend adds activity-triggered account maintenance and public bug re
 using the existing PostgreSQL schema. No migration from v1.2.0 is required.
 [Upgrade instructions](../../INSTALL.md)
 
+The review-summary backend requires the explicit
+`backend/migrations/02_review_summaries.sql` upgrade before deployment. Existing
+history is retained and reconciled; API response formats and review upload
+semantics are unchanged. Database triggers keep older writers compatible during
+the rollout. See the upgrade instructions for ordering and maintenance planning.
+
 ### Health Check
 
 `GET /health` is outside `/api/v1` and does not require authentication.

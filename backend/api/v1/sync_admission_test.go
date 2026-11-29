@@ -99,6 +99,11 @@ func TestSyncUploadRetryErrors(t *testing.T) {
 // Each test also uses a fresh schema, and removes it before closing the pool.
 func syncTestDB(t *testing.T) *sql.DB {
 	t.Helper()
+	return syncTestDBMigrations(t, true)
+}
+
+func syncTestDBMigrations(t *testing.T, summaries bool) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set TEST_DATABASE_URL to run PostgreSQL integration tests")
@@ -129,12 +134,18 @@ func syncTestDB(t *testing.T) *sql.DB {
 		admin.Exec("DROP SCHEMA " + pq.QuoteIdentifier(schema) + " CASCADE")
 		admin.Close()
 	})
-	migration, err := os.ReadFile("../../migrations/01_init.sql")
-	if err != nil {
-		t.Fatal(err)
+	files := []string{"01_init.sql"}
+	if summaries {
+		files = append(files, "02_review_summaries.sql")
 	}
-	if _, err := pool.Exec(string(migration)); err != nil {
-		t.Fatal(err)
+	for _, file := range files {
+		migration, err := os.ReadFile("../../migrations/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return pool
 }
