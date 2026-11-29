@@ -9,8 +9,9 @@ import '../../../core/network/api_errors.dart';
 class AuthApiException implements Exception {
   final String message;
   final int? statusCode;
+  final String? code;
 
-  const AuthApiException(this.message, {this.statusCode});
+  const AuthApiException(this.message, {this.statusCode, this.code});
 
   @override
   String toString() => message;
@@ -154,6 +155,7 @@ class AuthApi {
       throw AuthApiException(
         _extractErrorMessage(response, fallback: 'Failed to fetch user'),
         statusCode: response.statusCode,
+        code: _errorCode(response),
       );
     }
 
@@ -165,7 +167,18 @@ class AuthApi {
     return AuthSession.fromJson(decoded);
   }
 
-  Future<void> changePassword({
+  String? _errorCode(http.Response response) {
+    try {
+      final decoded = jsonDecode(response.body);
+      return decoded is Map<String, dynamic> && decoded['code'] is String
+          ? decoded['code'] as String
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> changePassword({
     required String token,
     required String oldPassword,
     required String newPassword,
@@ -185,6 +198,10 @@ class AuthApi {
         statusCode: response.statusCode,
       );
     }
+    // Older servers do not rotate tokens in this response.
+    final decoded = jsonDecode(response.body);
+    final refreshed = decoded is Map<String, dynamic> ? decoded['token'] : null;
+    return refreshed is String && refreshed.isNotEmpty ? refreshed : null;
   }
 
   Future<void> changeUsername({

@@ -13,6 +13,7 @@ import (
 var ErrUserNotFound = errors.New("user not found")
 var ErrEmailAlreadyExists = errors.New("email already exists")
 var ErrUsernameAlreadyExists = errors.New("username already exists")
+var ErrCredentialsChanged = errors.New("credentials changed")
 
 type UserRepository struct {
 	DB *sql.DB
@@ -114,15 +115,25 @@ func (r *UserRepository) GetByID(id string) (*models.User, error) {
 	return &user, nil
 }
 
-func (r *UserRepository) UpdatePassword(userID, newHash string) error {
-	_, err := r.DB.Exec(`
+func (r *UserRepository) UpdatePassword(userID, oldHash, newHash string) error {
+	result, err := r.DB.Exec(`
 		UPDATE users
 		SET password_hash = $1,
 		    updated_at = NOW(),
 		    version = version + 1
-		WHERE id = $2 AND is_deleted = FALSE
-	`, newHash, userID)
-	return err
+		WHERE id = $2 AND password_hash = $3 AND is_deleted = FALSE
+	`, newHash, userID, oldHash)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return ErrCredentialsChanged
+	}
+	return nil
 }
 
 func (r *UserRepository) SoftDeleteUser(userID string) error {

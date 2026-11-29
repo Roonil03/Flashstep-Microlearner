@@ -50,7 +50,7 @@ func main() {
 	analyticsService := services.NewAnalyticsService(analyticsRepo)
 	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
 	userService := services.NewUserService(userRepo)
-	userHandler := handlers.NewUserHandler(userService)
+	userHandler := handlers.NewUserHandler(userService, cfg.JWTSecret, time.Duration(cfg.JWTExpiryMinute)*time.Minute)
 	reportHandler := handlers.NewBugReportHandler(conn, cfg.JWTSecret)
 	// router := gin.Default()
 	router := gin.New()
@@ -84,7 +84,7 @@ func main() {
 		protected.Use(middleware.Auth(cfg.JWTSecret))
 		protected.Use(middleware.RateLimit(accountRequestsPerMinute, time.Minute))
 		protected.Use(middleware.AccountConcurrencyLimit(accountConcurrentRequests))
-		protected.Use(middleware.RequireActiveUser(conn))
+		protected.Use(middleware.RequireActiveUser(conn, cfg.JWTSecret))
 		protected.GET("/me", authHandler.Me)
 		protected.POST("/bug-reports", reportHandler.Create)
 		{
