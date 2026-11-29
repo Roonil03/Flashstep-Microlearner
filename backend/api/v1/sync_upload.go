@@ -452,7 +452,9 @@ func SyncUpload(c *gin.Context) {
 	defer tx.Rollback()
 	result := syncReconciliation{Version: payload.ReconciliationVersion, MissingDeckIDs: []string{}, MissingCardIDs: []string{}, MissingReviewLogIDs: []string{}}
 	if err := applySyncChanges(ctx, tx, userID, decks, cards, reviewLogs, &result); err != nil {
-		if syncErrorStatus(err) == 400 {
+		if syncErrorStatus(err) == 409 {
+			contentFailure(c, err)
+		} else if syncErrorStatus(err) == 400 {
 			c.JSON(400, gin.H{"error": err.Error()})
 		} else {
 			httperror.Internal(c, err)

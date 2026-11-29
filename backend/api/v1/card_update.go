@@ -39,6 +39,10 @@ func UpdateCard(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "front and back are required"})
 		return
 	}
+	if len(req.Front) > maxCardTextBytes || len(req.Back) > maxCardTextBytes {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "content text exceeds the field limit"})
+		return
+	}
 	ctx := c.Request.Context()
 	tx, err := db.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -49,6 +53,11 @@ func UpdateCard(c *gin.Context) {
 	// Match sync's account lock before reading or changing a card revision.
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, userID); err != nil {
 		httperror.Internal(c, err)
+		return
+	}
+	before, err := readContentUsage(ctx, tx, userID)
+	if err != nil {
+		contentFailure(c, err)
 		return
 	}
 
@@ -77,6 +86,10 @@ func UpdateCard(c *gin.Context) {
 	rows, _ := res.RowsAffected()
 	if rows == 0 {
 		c.JSON(http.StatusConflict, gin.H{"error": "version conflict or card not found"})
+		return
+	}
+	if err = checkContentUsage(ctx, tx, userID, before); err != nil {
+		contentFailure(c, err)
 		return
 	}
 	if err = tx.Commit(); err != nil {

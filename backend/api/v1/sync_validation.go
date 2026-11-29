@@ -74,8 +74,12 @@ func validateSyncRecord(raw map[string]any, entity string) error {
 			}
 		}
 	}
-	// PostgreSQL VARCHAR counts Unicode characters. TEXT content has historically
-	// been unrestricted; the HTTP body limit bounds it without rejecting edits.
+	// Bound every write path consistently, including older sync clients.
+	if !asBool(raw["is_deleted"]) && ((entity == "deck" && len(asString(raw["description"])) > maxDescriptionBytes) ||
+		(entity == "card" && (len(asString(raw["front"])) > maxCardTextBytes || len(asString(raw["back"])) > maxCardTextBytes))) {
+		return bad
+	}
+	// PostgreSQL VARCHAR counts Unicode characters.
 	if utf8.RuneCountInString(asString(raw["title"])) > 255 {
 		return bad
 	}

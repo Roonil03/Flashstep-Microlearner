@@ -52,6 +52,10 @@ func CreateCard(c *gin.Context) {
 	}
 
 	id := uuid.New()
+	if len(req.Front) > maxCardTextBytes || len(req.Back) > maxCardTextBytes {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "content text exceeds the field limit"})
+		return
+	}
 	ctx := c.Request.Context()
 	tx, err := db.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -61,6 +65,11 @@ func CreateCard(c *gin.Context) {
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, userID.String()); err != nil {
 		httperror.Internal(c, err)
+		return
+	}
+	before, err := readContentUsage(ctx, tx, userID)
+	if err != nil {
+		contentFailure(c, err)
 		return
 	}
 	if err = repositories.LockContentIDs(ctx, tx, []string{"card:" + id.String(), "deck:" + deckID.String()}); err != nil {
@@ -107,6 +116,10 @@ func CreateCard(c *gin.Context) {
 		return
 	}
 
+	if err = checkContentUsage(ctx, tx, userID, before); err != nil {
+		contentFailure(c, err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		httperror.Internal(c, err)
 		return
