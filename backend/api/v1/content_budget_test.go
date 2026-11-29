@@ -303,8 +303,115 @@ func TestPublicPagesAndLegacyReadBounds(t *testing.T) {
 	}
 	tx, _ := conn.BeginTx(context.Background(), nil)
 	defer tx.Rollback()
-	_, err = readSyncDecks(context.Background(), tx, "WHERE d.id=$1", deck)
-	if err != errReadBudget {
-		t.Fatalf("oversized legacy row: %v", err)
+	decks, err := readSyncDecks(context.Background(), tx, "WHERE d.id=$1", deck)
+	if err != nil || len(decks) != 1 || *decks[0]["description"].(*string) != strings.Repeat("a", 100000) {
+		t.Fatalf("legacy description was not preserved: %v", err)
+	}
+}
+
+func TestPagedSyncPreservesLegacyFieldsWithinReadBudget(t *testing.T) {
+	conn := contentTestDB(t)
+	user := contentSeedUser(t, conn)
+	deck := contentSeedDeck(t, conn, user)
+	description := strings.Repeat("legacy description\n", 1000)
+	front := strings.Repeat("f界", 1<<18)
+	back := strings.Repeat("b\n", 1<<19)
+	if _, err := conn.Exec("UPDATE decks SET description=$1 WHERE id=$2", description, deck); err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{
+		"00000000-0000-0000-0000-000000000001",
+		"00000000-0000-0000-0000-000000000002",
+		"00000000-0000-0000-0000-000000000003",
+	}
+	for i, id := range ids {
+		if _, err := conn.Exec("INSERT INTO cards(id,deck_id,front,back,is_deleted,version) VALUES($1,$2,$3,$4,$5,7)", id, deck, front, back, i == 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := contentCall(user, "GET", "/sync/manifest?limit=1", "", SyncManifest)
+	if w.Code != 200 {
+		t.Fatalf("manifest: %d %s", w.Code, w.Body.String())
+	}
+	var manifest struct{ Decks []struct{ ID string } }
+	if err := json.Unmarshal(w.Body.Bytes(), &manifest); err != nil || len(manifest.Decks) != 1 || manifest.Decks[0].ID != deck.String() {
+		t.Fatalf("legacy deck missing from manifest: %v", err)
+	}
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; page < 2; page++ {
+		payload, err := json.Marshal(map[string]any{"deck_ids": []string{deck.String()}, "limit": 500, "cursor": cursor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w = contentCall(user, "POST", "/sync/fetch", string(payload), SyncFetch)
+		if w.Code != 200 {
+			t.Fatalf("legacy fetch page %d: %d %s", page, w.Code, w.Body.String())
+		}
+		var out struct {
+			Decks []struct{ Description string }
+			Cards []struct {
+				ID, Front, Back string
+				Version         int
+				Deleted         bool `json:"is_deleted"`
+			}
+			Next *string `json:"next_cursor"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Decks) != 1 || out.Decks[0].Description != description {
+			t.Fatal("legacy description did not round-trip")
+		}
+		wantCount := 2 - page
+		if len(out.Cards) != wantCount {
+			t.Fatalf("byte-bounded page %d returned %d cards, want %d", page, len(out.Cards), wantCount)
+		}
+		contentBytes := 0
+		for _, card := range out.Cards {
+			if seen[card.ID] || card.Front != front || card.Back != back || card.Version != 7 || card.Deleted != (card.ID == ids[1]) {
+				t.Fatalf("legacy card did not round-trip: %s", card.ID)
+			}
+			seen[card.ID] = true
+			contentBytes += len(card.Front) + len(card.Back)
+		}
+		if contentBytes > maxReadBytes {
+			t.Fatal("content page exceeded read budget")
+		}
+		if page == 0 {
+			if out.Next == nil || *out.Next != ids[1] {
+				t.Fatal("byte-bound cursor did not retain the next card")
+			}
+			cursor = *out.Next
+		} else if out.Next != nil {
+			t.Fatal("final legacy page retained a cursor")
+		}
+	}
+	if len(seen) != len(ids) {
+		t.Fatal("legacy cards were skipped")
+	}
+	w = contentCall(user, "GET", "/sync/download", "", SyncDownload)
+	if w.Code != 413 {
+		t.Fatalf("unpaged legacy download escaped read budget: %d", w.Code)
+	}
+	// Reading legacy text does not grant permission to write it as new content.
+	payload, err := json.Marshal(map[string]any{"decks": []any{map[string]any{"id": uuid.NewString(), "title": "new", "description": description, "allow_create": true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = contentCall(user, "POST", "/sync/upload", string(payload), SyncUpload)
+	if w.Code != 400 {
+		t.Fatalf("oversized new description accepted: %d", w.Code)
+	}
+	if _, err := conn.Exec("UPDATE cards SET front=repeat('x',$1) WHERE id=$2", maxReadBytes+1, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	payload, err = json.Marshal(map[string]any{"deck_ids": []string{deck.String()}, "cursor": ids[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = contentCall(user, "POST", "/sync/fetch", string(payload), SyncFetch)
+	if w.Code != 413 {
+		t.Fatalf("single row escaped read budget: %d", w.Code)
 	}
 }

@@ -181,15 +181,10 @@ func SyncFetch(c *gin.Context) {
 		}
 	}
 	includePurged := request.IncludePurged == nil || *request.IncludePurged
-	cards, err := readSyncCardsIncludingPurged(ctx, tx, includePurged, `WHERE d.user_id=$1 AND c.deck_id=ANY($2::uuid[]) AND c.id>$3 ORDER BY c.id LIMIT $4`, user, pq.Array(ids), cursor, limit+1)
+	cards, next, err := readSyncCardsPage(ctx, tx, includePurged, limit, true, `WHERE d.user_id=$1 AND c.deck_id=ANY($2::uuid[]) AND c.id>$3 ORDER BY c.id LIMIT $4`, user, pq.Array(ids), cursor, limit+1)
 	if err != nil {
 		contentFailure(c, err)
 		return
-	}
-	var next any
-	if len(cards) > limit {
-		next = cards[limit-1]["id"]
-		cards = cards[:limit]
 	}
 	if err := tx.Commit(); err != nil {
 		contentFailure(c, err)
