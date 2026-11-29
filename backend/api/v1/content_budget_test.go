@@ -46,22 +46,20 @@ func TestPublicCursorPrecision(t *testing.T) {
 		}
 	}
 }
-func TestSyncFieldBudgets(t *testing.T) {
-	for _, tc := range []struct {
-		entity, field string
-		size          int
-	}{{"deck", "description", maxDescriptionBytes}, {"card", "front", maxCardTextBytes}, {"card", "back", maxCardTextBytes}} {
-		raw := map[string]any{tc.field: strings.Repeat("a", tc.size)}
-		if err := validateSyncRecord(raw, tc.entity); err != nil {
-			t.Fatal(err)
-		}
-		raw[tc.field] = strings.Repeat("a", tc.size+1)
-		if err := validateSyncRecord(raw, tc.entity); err == nil {
-			t.Fatal("accepted oversized field")
-		}
-		raw["is_deleted"] = true
-		if err := validateSyncRecord(raw, tc.entity); err != nil {
-			t.Fatal("legacy deletion rejected", err)
+func TestFieldByteLimits(t *testing.T) {
+	for _, limit := range []int{maxDescriptionBytes, maxCardTextBytes} {
+		boundary := strings.Repeat("界", limit/3) + strings.Repeat("a", limit%3)
+		for _, tc := range []struct {
+			previous, next int
+			want           bool
+		}{
+			{0, len(boundary), true}, {0, len(boundary + "界"), false},
+			{limit + 9, limit + 9, true}, {limit + 9, limit + 3, true},
+			{limit + 9, limit + 10, false}, {limit - 1, limit + 1, false},
+		} {
+			if got := fieldBytesAllow(tc.previous, tc.next, limit); got != tc.want {
+				t.Fatalf("fieldBytesAllow(%d,%d,%d)=%v", tc.previous, tc.next, limit, got)
+			}
 		}
 	}
 }

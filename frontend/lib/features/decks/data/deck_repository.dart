@@ -11,6 +11,7 @@ import '../../../core/storage/app_database.dart' as db;
 import '../../../core/storage/database_provider.dart';
 import '../../../core/storage/session_storage.dart';
 import '../model/csv_import_models.dart';
+import '../model/content_text_limits.dart';
 
 final _uuid = Uuid();
 
@@ -232,6 +233,10 @@ class DeckRepository {
     final now = DateTime.now().toUtc();
     final deckId = _generateId();
     final normalizedDescription = _normalizeDescription(description);
+    final descriptionError = ContentTextLimits.descriptionError(
+      normalizedDescription,
+    );
+    if (descriptionError != null) throw StateError(descriptionError);
 
     await _database.transaction(() async {
       await _database
@@ -291,6 +296,11 @@ class DeckRepository {
     if (trimmedFront.isEmpty || trimmedBack.isEmpty) {
       throw StateError('Card front and back are required.');
     }
+
+    final frontError = ContentTextLimits.cardError(trimmedFront, 'Front');
+    final backError = ContentTextLimits.cardError(trimmedBack, 'Back');
+    if (frontError != null) throw StateError(frontError);
+    if (backError != null) throw StateError(backError);
 
     final currentUserId = await _requireUserId();
 
@@ -410,6 +420,14 @@ class DeckRepository {
             );
           }
 
+          final frontError = ContentTextLimits.cardError(front, 'Front');
+          final backError = ContentTextLimits.cardError(back, 'Back');
+          if (frontError != null || backError != null) {
+            throw StateError(
+              'CSV row ${card.sourceRow}: ${frontError ?? backError}',
+            );
+          }
+
           return CsvCardDraft(
             front: front,
             back: back,
@@ -522,6 +540,11 @@ class DeckRepository {
     final now = DateTime.now().toUtc();
     final nextVersion = deck.version + 1;
     final normalizedDescription = _normalizeDescription(description);
+    final descriptionError = ContentTextLimits.descriptionError(
+      normalizedDescription,
+      previous: deck.description,
+    );
+    if (descriptionError != null) throw StateError(descriptionError);
 
     await _database.transaction(() async {
       await (_database.update(_database.decks)
@@ -585,6 +608,19 @@ class DeckRepository {
     if (deck == null) {
       throw StateError('Deck not found.');
     }
+
+    final frontError = ContentTextLimits.cardError(
+      trimmedFront,
+      'Front',
+      previous: card.front,
+    );
+    final backError = ContentTextLimits.cardError(
+      trimmedBack,
+      'Back',
+      previous: card.back,
+    );
+    if (frontError != null) throw StateError(frontError);
+    if (backError != null) throw StateError(backError);
 
     final now = DateTime.now().toUtc();
     final nextVersion = card.version + 1;
