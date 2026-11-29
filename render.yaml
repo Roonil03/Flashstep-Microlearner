@@ -25,6 +25,9 @@ services:
         value: require
       - key: JWT_SECRET
         generateValue: true
+      # Supply only authoritative ingress CIDRs; see INSTALL.md. Empty trusts no proxies.
+      - key: TRUSTED_PROXY_CIDRS
+        sync: false
       - key: JWT_EXPIRY_MINUTES
         value: "120"
       - key: BUG_REPORT_GITHUB_TOKEN

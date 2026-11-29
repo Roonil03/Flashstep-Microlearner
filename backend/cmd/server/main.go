@@ -62,7 +62,7 @@ func main() {
 	router.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "This endpoint does not support that request method."})
 	})
-	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+	if err := middleware.ConfigureClientIP(router, cfg.TrustedProxies); err != nil {
 		log.Fatal(err)
 	}
 	router.GET("/health", func(c *gin.Context) {
