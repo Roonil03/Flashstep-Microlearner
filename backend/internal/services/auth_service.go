@@ -89,7 +89,7 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (AuthRe
 	if err := s.users.Create(ctx, user); err != nil {
 		return AuthResponse{}, err
 	}
-	token, err := utils.GenerateJWT(s.jwtSecret, user.ID, user.Email, s.jwtTTL)
+	token, err := utils.GenerateJWT(s.jwtSecret, user.ID, user.Email, user.PasswordHash, s.jwtTTL)
 	if err != nil {
 		return AuthResponse{}, err
 	}
@@ -118,7 +118,7 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (AuthResponse
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(input.Password)); err != nil {
 		return AuthResponse{}, ErrInvalidCredentials
 	}
-	token, err := utils.GenerateJWT(s.jwtSecret, user.ID, user.Email, s.jwtTTL)
+	token, err := utils.GenerateJWT(s.jwtSecret, user.ID, user.Email, user.PasswordHash, s.jwtTTL)
 	if err != nil {
 		return AuthResponse{}, err
 	}
