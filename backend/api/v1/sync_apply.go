@@ -207,7 +207,6 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 	acceptedCards := []syncCard{}
 	cascades := map[uuid.UUID]time.Time{}
 	impactedCards := map[uuid.UUID]bool{}
-	impactedDecks := map[uuid.UUID]bool{}
 	for _, d := range decks {
 		old, exists := deckState[d.ID]
 		if exists && old.owner != user {
@@ -265,7 +264,6 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 					counts[d.ID]--
 					if c.reviewed {
 						impactedCards[id] = true
-						impactedDecks[d.ID] = true
 					}
 				}
 			}
@@ -428,10 +426,6 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 		cardState[c.ID] = cardRevision{c.Version, c.DeckID, user, c.UpdatedAt, c.IsDeleted, old.reviewed}
 		if old.reviewed {
 			impactedCards[c.ID] = true
-			impactedDecks[c.DeckID] = true
-			if exists {
-				impactedDecks[old.deck] = true
-			}
 		}
 	}
 	acceptedLogs := map[uuid.UUID]syncReviewLog{}
@@ -456,9 +450,6 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 		acceptedLogs[l.ID] = l
 		existingLogs[l.ID] = logReference{user, l.CardID}
 		impactedCards[l.CardID] = true
-		if d, present := deckState[card.deck]; present && d.owner == user {
-			impactedDecks[card.deck] = true
-		}
 	}
 	// Keep every accepted mutation in validation order. Tombstone timestamps
 	// use server receipt time, and repeated IDs may have intermediate moves
@@ -518,11 +509,9 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 			return err
 		}
 	}
-	for _, id := range sortedSyncIDs(impactedDecks) {
-		if err := progress.RecomputeDeckProgress(ctx, tx, user.String(), id.String()); err != nil {
-			return err
-		}
-	}
+	// Deck streaks can span a lifetime of distinct days. History/card-move
+	// triggers invalidate their cache; analytics refreshes it on demand instead
+	// of doing that work while an upload holds the account lock.
 	if len(acceptedLogs) > 0 {
 		return repositories.NewAnalyticsRepository(nil).RefreshUserAnalyticsTx(ctx, tx, user.String(), time.Now().UTC())
 	}

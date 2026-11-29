@@ -49,6 +49,36 @@ make frontend-codegen
 ```
 
 ## Local development flows
+### Review summary upgrade
+
+Apply `backend/migrations/02_review_summaries.sql`, then
+`backend/migrations/03_review_cache_revisions.sql` explicitly before deploying
+the backend that uses review summaries. The existing `make backend-migrate`
+workflow applies every SQL file in filename order; fresh Docker databases apply
+`01_init.sql`, `02_review_summaries.sql`, and `03_review_cache_revisions.sql` in
+that order. Databases already using review summaries still need the third
+migration. Startup verifies the summary/cache tables and maintenance triggers
+and never applies migrations.
+
+Uploads maintain compact card/day summaries and invalidate deck streak caches.
+Deck performance refreshes its cache on the first read after history changes,
+card moves/purges, or a UTC date change. Repeated reads reuse the cache. Dashboard
+deck counts read card summaries directly; its user streak is also cached by
+history revision and UTC date. The manifest reads a constant-size history
+revision instead of counting all review logs.
+
+Plan a maintenance window for this upgrade: the migration builds an index and
+reconciles existing review history in one transaction, temporarily blocking
+review writes. It retains every history row and rebuilds derived progress and
+daily totals. Reapplying it performs the same reconciliation without adding
+counts twice. Test against a copy of the existing database before rollout.
+
+Deploy the database change first, then the backend. Database triggers maintain
+summaries for both old and new backend writers during a rolling deployment.
+If rolling back the backend, leave these additive tables, index, and triggers
+in place; old writers remain compatible. No frontend update is needed for this
+database change.
+
 > FOR PREVIOUS 1.2.0 USERS:
 ### Upgrade an existing PostgreSQL database to v1.3.0
 
