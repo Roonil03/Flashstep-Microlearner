@@ -134,10 +134,33 @@ Start the backend stack:
 make backend-up
 ```
 
-Then run Flutter:
+Then run Flutter on your desktop (Windows on native Windows, macOS on macOS,
+or Linux in Linux/WSL):
 
 ```bash
 make frontend-run
+```
+
+This selects the desktop device and explicitly uses
+`http://localhost:8080/api/v1`. `make run-local` combines both steps. A local run
+does not use the app's hosted API default.
+
+For an already running Android emulator, use its host-machine loopback alias:
+
+```bash
+make frontend-run-emulator
+```
+
+That selects an emulator and uses `http://10.0.2.2:8080/api/v1`. If more than one
+emulator is running, use `make frontend-run-emulator FLUTTER_DEVICE=emulator-5554`
+with its ID from `flutter devices`. Choose the target that matches the device:
+the desktop's `localhost` cannot reach your computer from an Android emulator.
+
+Set `API_BASE_URL` explicitly to use another backend with any run target:
+
+```bash
+make frontend-run API_BASE_URL=http://localhost:9090/api/v1
+make frontend-run-emulator API_BASE_URL=http://10.0.2.2:9090/api/v1
 ```
 
 ### Run the Go API on your host machine
@@ -164,6 +187,10 @@ That runs:
 - `flutter run --dart-define=API_BASE_URL=http://127.0.0.1:8080/api/v1`
 
 So the phone can talk to your local backend through USB.
+Use `make phone-dev FLUTTER_DEVICE=<phone-id>` to select a particular phone for
+both ADB forwarding and Flutter, including when an emulator is also connected.
+`make phone-install-dev` also starts the backend stack. The `API_BASE_URL`
+override is supported here too; keep the default for the USB forwarding flow.
 
 For device integration tests, set `FLASHSTEP_DEVICE_TEST=true` when building the debug APK. The test package is `com.example.frontend.uitest`. Before installing on a phone with Flashstep already installed, inspect the built APK with `aapt dump badging` and confirm its `package` line names `com.example.frontend.uitest`. When using `flutter drive`, pass that inspected file with `--use-application-binary`.
 
@@ -220,7 +247,14 @@ make apk-install-release
 
 A release APK only behaves like a normal end-user app if the frontend is configured to talk to a backend URL the phone can actually reach.
 
-All API requests use the same base URL. The default is `https://flashstep-api.onrender.com/api/v1`. To use another backend, build or run with `--dart-define=API_BASE_URL=https://your-backend.example/api/v1`; this replaces the previous local `api_config.dart` configuration. Release builds require HTTPS.
+All API requests use the same base URL. APK builds retain the default
+`https://flashstep-api.onrender.com/api/v1`, including release builds. Only the
+local run targets above supply a local URL automatically. To use another backend,
+set `API_BASE_URL` on a Make target, for example
+`make apk-release API_BASE_URL=https://your-backend.example/api/v1`, or pass
+`--dart-define=API_BASE_URL=https://your-backend.example/api/v1` when invoking
+Flutter directly. This replaces the previous local `api_config.dart`
+configuration. Release builds require HTTPS.
 
 For a debug build, set `API_BASE_URL` to your computer's LAN address when the phone is on the same network, or use `make phone-dev` for the USB/ADB flow with localhost. Local HTTP endpoints are supported in debug builds.
 
