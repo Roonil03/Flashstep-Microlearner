@@ -1,10 +1,13 @@
 package middleware
 
 import (
+	"bytes"
 	"container/heap"
 	"context"
+	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -15,30 +18,118 @@ import (
 
 const MaxRequestBytes int64 = 4 << 20
 
-// RequestLimits bounds work and body size before JSON decoding or database access.
-func RequestLimits() gin.HandlerFunc {
-	slots := make(chan struct{}, 64)
+func SecurityHeaders(c *gin.Context) {
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Cache-Control", "no-store")
+	c.Next()
+}
+
+// ReceiveRequestBody isolates network reads from handler and database capacity.
+// Register the same middleware instance on the anonymous and protected routes.
+func ReceiveRequestBody() gin.HandlerFunc {
+	readers := make(chan struct{}, 16)
+	var mu sync.Mutex
+	active := make(map[string]int)
 	return func(c *gin.Context) {
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.Header("Cache-Control", "no-store")
+		if c.Request.Body == nil || c.Request.Body == http.NoBody {
+			c.Next()
+			return
+		}
 		if c.Request.ContentLength > MaxRequestBytes {
+			closeUnreadBody(c)
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request is too large. Sync fewer records at a time."})
 			return
 		}
+		key := "ip:" + c.ClientIP()
+		if account := c.GetString("user_id"); account != "" {
+			key = "user:" + account
+		}
+		mu.Lock()
+		if active[key] >= 2 {
+			mu.Unlock()
+			closeUnreadBody(c)
+			c.Header("Retry-After", "1")
+			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "Too many requests are uploading data. Please try again shortly."})
+			return
+		}
+		select {
+		case readers <- struct{}{}:
+			active[key]++
+			mu.Unlock()
+		default:
+			mu.Unlock()
+			closeUnreadBody(c)
+			serverBusy(c)
+			return
+		}
+		body, err := func() ([]byte, error) {
+			defer func() {
+				mu.Lock()
+				active[key]--
+				if active[key] == 0 {
+					delete(active, key)
+				}
+				mu.Unlock()
+				<-readers
+			}()
+			controller := http.NewResponseController(c.Writer)
+			// Writers without deadline support retain the server's ReadTimeout.
+			deadlineSet := controller.SetReadDeadline(time.Now().Add(10*time.Second)) == nil
+			body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, MaxRequestBytes))
+			if err == nil && deadlineSet {
+				_ = controller.SetReadDeadline(time.Time{})
+			}
+			return body, err
+		}()
+		if err != nil {
+			closeUnreadBody(c)
+			var tooLarge *http.MaxBytesError
+			var networkError net.Error
+			switch {
+			case errors.As(err, &tooLarge):
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request is too large. Sync fewer records at a time."})
+			case errors.As(err, &networkError) && networkError.Timeout():
+				c.AbortWithStatusJSON(http.StatusRequestTimeout, gin.H{"error": "Request body timed out."})
+			default:
+				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "The request body could not be read."})
+			}
+			return
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		c.Next()
+	}
+}
+
+func closeUnreadBody(c *gin.Context) {
+	if c.Request.ProtoMajor == 1 && c.Request.Body != nil && c.Request.Body != http.NoBody {
+		c.Header("Connection", "close")
+	}
+}
+
+func serverBusy(c *gin.Context) {
+	c.Header("Retry-After", "5")
+	c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "The server is busy. Please try again shortly."})
+}
+
+func ConcurrencyLimit(limit int) gin.HandlerFunc {
+	slots := make(chan struct{}, limit)
+	return func(c *gin.Context) {
 		select {
 		case slots <- struct{}{}:
 			defer func() { <-slots }()
 		default:
-			c.Header("Retry-After", "5")
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "The server is busy. Please try again shortly."})
+			serverBusy(c)
 			return
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxRequestBytes)
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
-		defer cancel()
-		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}
+}
+
+func RequestWorkTimeout(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+	c.Request = c.Request.WithContext(ctx)
+	c.Next()
 }
 
 type rateEntry struct {
@@ -152,6 +243,7 @@ func newRateLimit(limit int, window time.Duration, burst int) gin.HandlerFunc {
 			key = c.ClientIP()
 		}
 		if allowed, retry := limiter.allow(key, time.Now); !allowed {
+			closeUnreadBody(c)
 			c.Header("Retry-After", strconv.FormatInt(max(1, int64(math.Ceil(retry.Seconds()))), 10))
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "Too many requests. Please wait and try again."})
 			return
@@ -178,6 +270,7 @@ func AccountConcurrencyLimit(limit int) gin.HandlerFunc {
 		mu.Lock()
 		if active[key] >= limit {
 			mu.Unlock()
+			closeUnreadBody(c)
 			c.Header("Retry-After", "1")
 			c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{"error": "Your account is busy. Please try again shortly."})
 			return

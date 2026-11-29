@@ -6,8 +6,9 @@ import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
-import '../../../core/config/api_config.dart';
+import '../../../core/network/api_client.dart';
 import '../../../core/network/api_errors.dart';
+import '../../../core/network/providers.dart';
 import '../../../core/storage/app_database.dart' as db;
 import '../../../core/storage/database_provider.dart';
 import '../../../core/storage/session_storage.dart';
@@ -17,7 +18,8 @@ import 'sync_status.dart';
 final deckSyncServiceProvider = Provider<DeckSyncService>((ref) {
   final service = DeckSyncService(
     database: ref.watch(appDatabaseProvider),
-    storage: const SessionStorage(),
+    storage: ref.watch(sessionStorageProvider),
+    apiClient: ref.watch(apiClientProvider),
     status: ref.read(syncStatusProvider.notifier),
   );
   ref.onDispose(service.dispose);
@@ -79,7 +81,7 @@ class DeckSyncService {
   final http.Client _client;
   final bool _ownsClient;
   final SyncMetadataStore _metadata;
-  final String _baseUrl;
+  final ApiClient _apiClient;
   final SyncStatusNotifier? _status;
   static final _databaseSyncs = Expando<Map<String, Future<SyncResult>>>();
   Map<String, Future<SyncResult>> get _inFlight =>
@@ -90,6 +92,7 @@ class DeckSyncService {
     required SessionStorage storage,
     http.Client? client,
     SyncMetadataStore metadata = const SyncMetadataStore(),
+    ApiClient? apiClient,
     String? baseUrl,
     SyncStatusNotifier? status,
   }) : _database = database,
@@ -98,7 +101,7 @@ class DeckSyncService {
        _ownsClient = client == null,
        _metadata = metadata,
        _status = status,
-       _baseUrl = baseUrl ?? ApiConfig.baseUrl;
+       _apiClient = apiClient ?? ApiClient(baseUrl: baseUrl);
 
   void dispose() {
     _disposed = true;
@@ -193,10 +196,14 @@ class DeckSyncService {
       'Authorization': 'Bearer ${session.token}',
       'Content-Type': 'application/json',
     };
-    final uri = Uri.parse('$_baseUrl/$path');
-    final response = await (payload == null
-            ? _client.get(uri, headers: headers)
-            : _client.post(uri, headers: headers, body: jsonEncode(payload)))
+    final response = await _apiClient
+        .request(
+          payload == null ? 'GET' : 'POST',
+          '/$path',
+          headers: headers,
+          body: payload == null ? null : jsonEncode(payload),
+          transport: _client,
+        )
         .timeout(const Duration(seconds: 120));
     await _assertActive(session);
     return response;

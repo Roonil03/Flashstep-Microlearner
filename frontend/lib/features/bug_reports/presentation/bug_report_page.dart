@@ -184,9 +184,11 @@ class _BugReportPageState extends ConsumerState<BugReportPage> {
       }
       // A lost response may conceal a queued workflow for this exact draft.
       deliveryMayHaveStarted = true;
-      final response = await http
-          .post(
-            ref.read(apiClientProvider).uri('/bug-reports'),
+      final response = await ref
+          .read(apiClientProvider)
+          .request(
+            'POST',
+            '/bug-reports',
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer $token',

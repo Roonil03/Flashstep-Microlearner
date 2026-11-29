@@ -64,12 +64,16 @@ Keep the existing strong `JWT_SECRET` across deploys. The API requires at least 
 
 ### Public bug reporting
 
+Automatic public issue publication is disabled by default, even when a GitHub token is present. The app offers the user a manual GitHub filing flow after an unavailable response; opening and submitting that public report remains the user's action. No private report inbox is configured by this repository.
+
+To deliberately enable public automatic publication, an operator must enable both gates below. Review whether public automatic publication is appropriate for the deployment before enabling it:
+
 1. Enable Issues and Actions for `Roonil03/Flashstep-Microlearner`. In **Actions**, check that **Publish app bug report** is enabled on `main`.
-2. Create a fine-grained GitHub token scoped to this repository with **Actions → Read and write**. The workflow uses its own `GITHUB_TOKEN` with Issues write permission to publish the report.
-3. On Render, open the **flashstep-api** service and add `BUG_REPORT_GITHUB_TOKEN` under **Environment**. Save and deploy the backend. The Blueprint prompts for the secret on initial setup. For an existing service, enter the value in the dashboard. Rotate it there before it expires. For local Docker, use the backend's ignored `.env` file and recreate the app container.
+2. Set the repository Actions variable `BUG_REPORT_AUTOMATION_ENABLED` to `true`. Without this separate gate, the publication job is skipped, including dispatches from an older backend.
+3. Create a fine-grained GitHub token scoped to this repository with **Actions → Read and write**. The workflow uses its own `GITHUB_TOKEN` with Issues write permission to publish the report. On Render, add `BUG_REPORT_GITHUB_TOKEN` under **Environment** and explicitly set `BUG_REPORT_AUTOMATION_ENABLED=true`, then redeploy. The Blueprint defaults that flag to `false`. For local Docker, use the backend's ignored `.env` file and recreate the app container. Keep the token private and rotate it before expiry.
 4. When a user confirms a real public report, check **Actions → Publish app bug report** for the run, then **Issues** for the bot's post. A queued response means GitHub accepted the workflow request. If the job fails, inspect the run and rerun it after correcting the issue. The workflow checks for an existing report before posting again.
 
-If the token is missing or GitHub refuses access, check the backend logs for the configuration diagnostic. Users can file directly on GitHub when the app offers that option. After a timeout, wait one minute and retry the same report in the app. This preserves its ID for the workflow's duplicate check.
+To disable publication, remove or set the repository variable to `false` and set the backend flag to `false`. If the token is missing or GitHub refuses access, check the backend logs for the configuration diagnostic. Users can file directly on GitHub when the app offers that option. After a timeout, wait one minute and retry the same report in the app. This preserves its ID for the workflow's duplicate check.
 
 The backend remembers accepted and uncertain attempts for up to 30 days per running instance. After a restart or when filing manually, check existing Issues first and allow time for queued workflows to finish. A manually filed issue has a different author and cannot be matched by the bot's report marker.
 
@@ -164,12 +168,9 @@ make apk-install-release
 
 A release APK only behaves like a normal end-user app if the frontend is configured to talk to a backend URL the phone can actually reach.
 
-That means one of these must be true:
-- the backend is deployed publicly, and `frontend/lib/core/config/api_config.dart` points to that public host
-- the phone is on the same network and `api_config.dart` points to your computer's LAN IP
-- or you are doing development over USB with `make phone-dev`
+All API requests use the same base URL. The default is `https://flashstep-api.onrender.com/api/v1`. To use another backend, build or run with `--dart-define=API_BASE_URL=https://your-backend.example/api/v1`; this replaces the previous local `api_config.dart` configuration. Release builds require HTTPS.
 
-If `api_config.dart` still uses `localhost`, only the USB/ADB dev flow will work on a real phone.
+For a debug build, set `API_BASE_URL` to your computer's LAN address when the phone is on the same network, or use `make phone-dev` for the USB/ADB flow with localhost. Local HTTP endpoints are supported in debug builds.
 
 ## Useful backend targets
 
