@@ -241,6 +241,10 @@ func newRateLimit(limit int, window time.Duration, burst int) gin.HandlerFunc {
 		key := c.GetString("user_id")
 		if key == "" {
 			key = c.ClientIP()
+			// Equivalent IPv6 spellings must share the same limiter bucket.
+			if ip := net.ParseIP(key); ip != nil {
+				key = ip.String()
+			}
 		}
 		if allowed, retry := limiter.allow(key, time.Now); !allowed {
 			closeUnreadBody(c)
