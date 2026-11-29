@@ -1,0 +1,6 @@
+# Copy to ignored key.properties. Store real keystores and credentials privately.
+# Relative storeFile paths are resolved from frontend/android.
+storeFile=/absolute/path/to/private-release-keystore.jks
+storePassword=replace-with-private-store-password
+keyAlias=flashstep-release
+keyPassword=replace-with-private-key-password
