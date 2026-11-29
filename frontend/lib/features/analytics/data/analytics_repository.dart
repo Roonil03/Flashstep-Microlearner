@@ -20,7 +20,7 @@ import '../../../core/network/providers.dart';
 final analyticsRepositoryProvider = Provider<AnalyticsRepository>((ref) {
   return AnalyticsRepository(
     storage: ref.watch(sessionStorageProvider),
-    apiClient: ApiClient.withConfig(),
+    apiClient: ref.watch(apiClientProvider),
   );
 });
 
@@ -331,16 +331,14 @@ class AnalyticsRepository {
     final token = session.token;
     final userId = session.userId;
 
-    final uri = _apiClient
-        .uri(ApiEndpoints.analyticsDashboard)
-        .replace(queryParameters: {'range_days': '$rangeDays'});
-
     late final http.Response response;
 
     try {
-      response = await http
-          .get(
-            uri,
+      response = await _apiClient
+          .request(
+            'GET',
+            ApiEndpoints.analyticsDashboard,
+            queryParameters: {'range_days': '$rangeDays'},
             headers: {
               'Authorization': 'Bearer $token',
               'Accept': 'application/json',

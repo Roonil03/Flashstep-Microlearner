@@ -83,15 +83,18 @@ class AuthApi {
     required String username,
     required String password,
   }) async {
-    final response = await http.post(
-      _client.uri(ApiEndpoints.register),
-      headers: _jsonHeaders(),
-      body: jsonEncode({
-        'email': email,
-        'username': username,
-        'password': password,
-      }),
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'POST',
+          ApiEndpoints.register,
+          headers: _jsonHeaders(),
+          body: jsonEncode({
+            'email': email,
+            'username': username,
+            'password': password,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AuthApiException(
@@ -114,11 +117,14 @@ class AuthApi {
     required String email,
     required String password,
   }) async {
-    final response = await http.post(
-      _client.uri(ApiEndpoints.login),
-      headers: _jsonHeaders(),
-      body: jsonEncode({'email': email, 'password': password}),
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'POST',
+          ApiEndpoints.login,
+          headers: _jsonHeaders(),
+          body: jsonEncode({'email': email, 'password': password}),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AuthApiException(
@@ -136,19 +142,25 @@ class AuthApi {
   }
 
   Future<bool> validateToken(String token) async {
-    final response = await http.get(
-      _client.uri(ApiEndpoints.me),
-      headers: {'Authorization': 'Bearer $token'},
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'GET',
+          ApiEndpoints.me,
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 30));
 
     return response.statusCode >= 200 && response.statusCode < 300;
   }
 
   Future<AuthSession> getMe(String token) async {
-    final response = await http.get(
-      _client.uri(ApiEndpoints.me),
-      headers: {'Authorization': 'Bearer $token'},
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'GET',
+          ApiEndpoints.me,
+          headers: {'Authorization': 'Bearer $token'},
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AuthApiException(
@@ -170,14 +182,17 @@ class AuthApi {
     required String oldPassword,
     required String newPassword,
   }) async {
-    final response = await http.put(
-      _client.uri(ApiEndpoints.changePassword),
-      headers: _jsonHeaders(token),
-      body: jsonEncode({
-        'old_password': oldPassword,
-        'new_password': newPassword,
-      }),
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'PUT',
+          ApiEndpoints.changePassword,
+          headers: _jsonHeaders(token),
+          body: jsonEncode({
+            'old_password': oldPassword,
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AuthApiException(
@@ -191,11 +206,14 @@ class AuthApi {
     required String token,
     required String username,
   }) async {
-    final response = await http.put(
-      _client.uri(ApiEndpoints.changeUsername),
-      headers: _jsonHeaders(token),
-      body: jsonEncode({'username': username}),
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'PUT',
+          ApiEndpoints.changeUsername,
+          headers: _jsonHeaders(token),
+          body: jsonEncode({'username': username}),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AuthApiException(
@@ -206,10 +224,13 @@ class AuthApi {
   }
 
   Future<void> deleteAccount({required String token}) async {
-    final response = await http.delete(
-      _client.uri(ApiEndpoints.deleteAccount),
-      headers: _jsonHeaders(token),
-    ).timeout(const Duration(seconds: 30));
+    final response = await _client
+        .request(
+          'DELETE',
+          ApiEndpoints.deleteAccount,
+          headers: _jsonHeaders(token),
+        )
+        .timeout(const Duration(seconds: 30));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw AuthApiException(

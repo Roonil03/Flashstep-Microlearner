@@ -168,12 +168,9 @@ make apk-install-release
 
 A release APK only behaves like a normal end-user app if the frontend is configured to talk to a backend URL the phone can actually reach.
 
-That means one of these must be true:
-- the backend is deployed publicly, and `frontend/lib/core/config/api_config.dart` points to that public host
-- the phone is on the same network and `api_config.dart` points to your computer's LAN IP
-- or you are doing development over USB with `make phone-dev`
+All API requests use the same base URL. The default is `https://flashstep-api.onrender.com/api/v1`. To use another backend, build or run with `--dart-define=API_BASE_URL=https://your-backend.example/api/v1`; this replaces the previous local `api_config.dart` configuration. Release builds require HTTPS.
 
-If `api_config.dart` still uses `localhost`, only the USB/ADB dev flow will work on a real phone.
+For a debug build, set `API_BASE_URL` to your computer's LAN address when the phone is on the same network, or use `make phone-dev` for the USB/ADB flow with localhost. Local HTTP endpoints are supported in debug builds.
 
 ## Useful backend targets
 
