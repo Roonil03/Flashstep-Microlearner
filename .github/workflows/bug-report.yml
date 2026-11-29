@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.repository == 'Roonil03/Flashstep-Microlearner' && github.ref == 'refs/heads/main'
+    if: vars.BUG_REPORT_AUTOMATION_ENABLED == 'true' && github.repository == 'Roonil03/Flashstep-Microlearner' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

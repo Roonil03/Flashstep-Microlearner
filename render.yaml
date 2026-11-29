@@ -29,3 +29,5 @@ services:
         value: "120"
       - key: BUG_REPORT_GITHUB_TOKEN
         sync: false
+      - key: BUG_REPORT_AUTOMATION_ENABLED
+        value: "false"
