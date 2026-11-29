@@ -17,9 +17,10 @@ func GetDeckCards(c *gin.Context) {
 	}
 	rows, err := db.DB.QueryContext(c.Request.Context(), `
 		SELECT c.id, c.deck_id, CASE WHEN octet_length(c.front)<=16384 THEN c.front ELSE '' END, CASE WHEN octet_length(c.back)<=16384 THEN c.back ELSE '' END, c.state,
-		       c.due_timestamp, c.updated_at, c.version, c.is_deleted, octet_length(c.front)<=16384 AND octet_length(c.back)<=16384
+		       c.due_timestamp, c.updated_at, c.version, c.is_deleted, octet_length(c.front)<=16384 AND octet_length(c.back)<=16384, d.user_id=$2 AS is_owner
 		FROM cards c
 		JOIN decks d ON c.deck_id = d.id
+ JOIN users u ON u.id=d.user_id AND NOT u.is_deleted
 		WHERE c.deck_id=$1
 		  AND c.is_deleted=false
 		  AND d.is_deleted=false
@@ -37,7 +38,7 @@ func GetDeckCards(c *gin.Context) {
 		var due *time.Time
 		var updatedAt time.Time
 		var version int
-		var isDeleted, withinLimit bool
+		var isDeleted, withinLimit, isOwner bool
 		if err := rows.Scan(
 			&id,
 			&resolvedDeckID,
@@ -49,6 +50,7 @@ func GetDeckCards(c *gin.Context) {
 			&version,
 			&isDeleted,
 			&withinLimit,
+			&isOwner,
 		); err != nil {
 			httperror.Internal(c, err)
 			return
@@ -57,17 +59,21 @@ func GetDeckCards(c *gin.Context) {
 			contentFailure(c, errReadBudget)
 			return
 		}
-		cards = append(cards, gin.H{
-			"id":            id,
-			"deck_id":       resolvedDeckID,
-			"front":         front,
-			"back":          back,
-			"state":         state,
-			"due_timestamp": due,
-			"updated_at":    updatedAt,
-			"version":       version,
-			"is_deleted":    isDeleted,
-		})
+		card := gin.H{
+			"id":      id,
+			"deck_id": resolvedDeckID,
+			"front":   front,
+			"back":    back,
+		}
+		// Study state and revision timestamps are private to the deck owner.
+		if isOwner {
+			card["state"] = state
+			card["due_timestamp"] = due
+			card["updated_at"] = updatedAt
+			card["version"] = version
+			card["is_deleted"] = isDeleted
+		}
+		cards = append(cards, card)
 	}
 	if err := rows.Err(); err != nil {
 		httperror.Internal(c, err)
