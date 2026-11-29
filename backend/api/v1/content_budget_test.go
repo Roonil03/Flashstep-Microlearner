@@ -85,12 +85,14 @@ func contentTestDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(); admin.Exec("DROP SCHEMA " + schema + " CASCADE"); admin.Close() })
-	_, err = conn.Exec(`CREATE TABLE users(id uuid PRIMARY KEY,username varchar(50),is_deleted bool NOT NULL DEFAULT false);
- CREATE TABLE decks(id uuid PRIMARY KEY,user_id uuid NOT NULL,title varchar(255) NOT NULL,description text,is_public bool NOT NULL DEFAULT false,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),version int NOT NULL DEFAULT 1,is_deleted bool NOT NULL DEFAULT false);
- CREATE TABLE cards(id uuid PRIMARY KEY,deck_id uuid NOT NULL,front text NOT NULL,back text NOT NULL,state text NOT NULL DEFAULT 'new',interval float8 NOT NULL DEFAULT 0,ease_factor float8 NOT NULL DEFAULT 2.5,repetition_count int NOT NULL DEFAULT 0,due_timestamp timestamptz,last_reviewed_at timestamptz,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),version int NOT NULL DEFAULT 1,is_deleted bool NOT NULL DEFAULT false);
- CREATE TABLE review_logs(id uuid PRIMARY KEY,user_id uuid,card_id uuid,rating text,previous_interval float8,new_interval float8,reviewed_at timestamptz,device_id uuid,created_at timestamptz);`)
-	if err != nil {
-		t.Fatal(err)
+	for _, file := range []string{"01_init.sql", "02_review_summaries.sql", "03_review_cache_revisions.sql"} {
+		migration, err := os.ReadFile("../../migrations/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(string(migration)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	old := db.DB
 	db.DB = conn
@@ -118,7 +120,7 @@ func contentSeedDecks(t *testing.T, conn *sql.DB, user uuid.UUID, n int) {
 func contentSeedUser(t *testing.T, conn *sql.DB) uuid.UUID {
 	t.Helper()
 	id := uuid.New()
-	if _, err := conn.Exec("INSERT INTO users VALUES($1,$2,false)", id, id.String()); err != nil {
+	if _, err := conn.Exec("INSERT INTO users(id,username,email,password_hash) VALUES($1,$2,$2,'unused')", id, id.String()); err != nil {
 		t.Fatal(err)
 	}
 	return id
