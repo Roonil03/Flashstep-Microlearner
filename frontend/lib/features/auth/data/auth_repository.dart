@@ -220,11 +220,19 @@ class AuthRepository {
     required String newPassword,
   }) async {
     final token = await _requireToken();
-    await api.changePassword(
+    final refreshedToken = await api.changePassword(
       token: token,
       oldPassword: oldPassword,
       newPassword: newPassword,
     );
+    if (refreshedToken != null) {
+      await _mutateSession(() async {
+        if (await storage.readToken() == token) {
+          // Preserve the active database and pending changes while reconnecting.
+          await storage.saveToken(refreshedToken);
+        }
+      });
+    }
   }
 
   Future<void> changeUsername({required String username}) async {
@@ -292,6 +300,8 @@ class AuthRepository {
         }
       });
     } on AuthApiException catch (e) {
+      // Reconnect the same account for sync while keeping local pending work.
+      if (e.code == 'session_revoked') return;
       final expiredAccessToken =
           e.statusCode == 401 && _isExpired(_decodeJwtClaims(token));
       if ((e.statusCode == 401 || e.statusCode == 403) &&

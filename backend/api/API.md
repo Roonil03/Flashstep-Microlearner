@@ -171,13 +171,21 @@ Request body:
 Response `200 OK`:
 ```json
 {
-  "message": "password updated"
+  "message": "password updated",
+  "token": "replacement_jwt_token"
 }
 ```
 
+Save the replacement token to keep the current session connected. Previously
+issued tokens require sign-in again and receive `401` with
+`code: "session_revoked"`. Clients should retain saved local changes while
+requesting sign-in to the same account. Tokens issued before credential stamps
+were introduced also require one sign-in after upgrading the server. No database
+migration is required.
+
 Errors:
-- `400 Bad Request`: invalid request payload
-- `401 Unauthorized`: old password incorrect or token missing/invalid
+- `400 Bad Request`: invalid request payload or incorrect old password
+- `401 Unauthorized`: token missing, invalid, or revoked
 
 ### Delete Account
 `DELETE /auth/delete-account`

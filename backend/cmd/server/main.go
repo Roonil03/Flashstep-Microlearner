@@ -50,7 +50,7 @@ func main() {
 	analyticsService := services.NewAnalyticsService(analyticsRepo)
 	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
 	userService := services.NewUserService(userRepo)
-	userHandler := handlers.NewUserHandler(userService)
+	userHandler := handlers.NewUserHandler(userService, cfg.JWTSecret, time.Duration(cfg.JWTExpiryMinute)*time.Minute)
 	reportHandler := handlers.NewBugReportHandler(conn, cfg.JWTSecret)
 	// router := gin.Default()
 	router := gin.New()
@@ -62,7 +62,7 @@ func main() {
 	router.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "This endpoint does not support that request method."})
 	})
-	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+	if err := middleware.ConfigureClientIP(router, cfg.TrustedProxies); err != nil {
 		log.Fatal(err)
 	}
 	router.GET("/health", func(c *gin.Context) {
@@ -86,7 +86,7 @@ func main() {
 		protected := api.Group("", middleware.Auth(cfg.JWTSecret),
 			middleware.RateLimit(accountRequestsPerMinute, time.Minute),
 			middleware.AccountConcurrencyLimit(accountConcurrentRequests),
-			receiveBody, limitWork, middleware.RequestWorkTimeout, middleware.RequireActiveUser(conn))
+			receiveBody, limitWork, middleware.RequestWorkTimeout, middleware.RequireActiveUser(conn, cfg.JWTSecret))
 		protected.GET("/me", authHandler.Me)
 		protected.POST("/bug-reports", reportHandler.Create)
 		{

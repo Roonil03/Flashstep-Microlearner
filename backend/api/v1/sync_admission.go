@@ -86,6 +86,10 @@ func respondSyncUploadError(c *gin.Context, ctx context.Context, err error) {
 		syncUploadUnavailable(c)
 		return
 	}
+	if errors.Is(err, errContentBudget) {
+		contentFailure(c, err)
+		return
+	}
 	if syncErrorStatus(err) == http.StatusBadRequest {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return

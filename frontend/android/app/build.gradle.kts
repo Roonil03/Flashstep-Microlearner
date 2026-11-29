@@ -1,8 +1,51 @@
+import java.security.KeyStore
+import java.security.cert.X509Certificate
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val releaseSigningProperties = Properties()
+val releaseSigningFile = providers.environmentVariable("FLASHSTEP_SIGNING_PROPERTIES")
+    .orNull?.let { rootProject.file(it) } ?: rootProject.file("key.properties")
+if (releaseSigningFile.isFile) {
+    releaseSigningFile.inputStream().use { releaseSigningProperties.load(it) }
+}
+
+val validatePrivateReleaseSigning = tasks.register("validatePrivateReleaseSigning") {
+    doLast {
+        val required = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        if (required.any { releaseSigningProperties.getProperty(it).isNullOrBlank() }) {
+            throw GradleException("Release signing requires a private key.properties file with storeFile, storePassword, keyAlias and keyPassword. See INSTALL.md.")
+        }
+        val signingFile = rootProject.file(releaseSigningProperties.getProperty("storeFile"))
+        val alias = releaseSigningProperties.getProperty("keyAlias")
+        if (!signingFile.isFile || alias.equals("androiddebugkey", ignoreCase = true)) {
+            throw GradleException("Release signing requires an existing dedicated release keystore; the Android debug signer is forbidden.")
+        }
+        try {
+            val store = KeyStore.getInstance(signingFile, releaseSigningProperties.getProperty("storePassword").toCharArray())
+            val certificate = store.getCertificate(alias) as? X509Certificate
+            if (!store.isKeyEntry(alias) || certificate == null ||
+                certificate.subjectX500Principal.name.contains("CN=Android Debug", ignoreCase = true)) {
+                throw GradleException("Release signing requires a dedicated release key, not the Android debug signer.")
+            }
+        } catch (error: GradleException) {
+            throw error
+        } catch (_: Exception) {
+            throw GradleException("The private release keystore could not be opened or its signing alias is invalid.")
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name.contains("Release", ignoreCase = true) && name != "validatePrivateReleaseSigning") {
+        dependsOn(validatePrivateReleaseSigning)
+    }
 }
 
 android {
@@ -30,6 +73,15 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("privateRelease") {
+            storeFile = releaseSigningProperties.getProperty("storeFile")?.let { rootProject.file(it) }
+            storePassword = releaseSigningProperties.getProperty("storePassword")
+            keyAlias = releaseSigningProperties.getProperty("keyAlias")
+            keyPassword = releaseSigningProperties.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         // Opt-in package isolation for device tests; regular builds keep their ID.
         configureEach {
@@ -45,9 +97,7 @@ android {
         }
 
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("privateRelease")
         }
     }
 }

@@ -92,14 +92,36 @@ Earlier drafts of this branch included two additional migration scripts. They ha
 
 Keep the existing strong `JWT_SECRET` across deploys. The API requires at least 32 characters. If the old secret needs replacement, existing users will have to sign in again. Set `TRUSTED_PROXY_CIDRS` only to the known addresses of reverse proxies that sanitize forwarding headers. Direct deployments can leave it unset.
 
+### Client identity and authentication limits on Render
+
+`TRUSTED_PROXY_CIDRS` is a comma-separated list of ingress IP addresses or CIDRs (IPv4 or IPv6). Empty or unset trusts no proxies: anonymous limits use the TCP peer IP, regardless of forwarding headers. Invalid entries, empty list items, unspecified addresses, and universal networks fail startup. Use only the smallest authoritative ingress ranges supplied by the platform operator. Do not infer trust from a sampled address, the Render region, private network ranges, published outbound IPs, or Cloudflare's public ranges: those need not identify the direct peer of this service. Never use `0.0.0.0/0` or `::/0`.
+
+With an explicitly trusted TCP peer, the API uses only `X-Forwarded-For`. It combines repeated fields in order and scans the chain from right to left, stopping at the first untrusted hop. The trusted ingress must overwrite incoming forwarding data or append the actual connecting peer consistently. Missing or unusable forwarding data falls back to the TCP peer, so requests may share an ingress bucket. `X-Real-IP` and platform-specific identity headers are ignored. Equivalent textual IP addresses share one limiter bucket. Direct clients remain independent by peer IP.
+
+[Render documents](https://render.com/articles/how-render-handles-ddos-attacks) that requests pass through Cloudflare and Render load balancers and that the app normally sees a proxy address. This does not establish the authoritative immediate-ingress CIDRs or header sanitation contract for this deployment. Obtain those details from Render for the specific service before filling `TRUSTED_PROXY_CIDRS`. The Blueprint leaves this value operator supplied (`sync: false`); [existing services and preview environments require manual environment configuration](https://render.com/docs/blueprint-spec#prompting-for-secret-values). It deliberately supplies no guessed CIDRs.
+
+Before enabling this configuration in production, verify it on an isolated staging service with a disposable database:
+
+1. Record the actual TCP peer and resolved client identity through temporary, access-restricted staging instrumentation. Keep this out of the public API and remove it after verification. Confirm every permitted ingress path and header sanitation behavior against the operator's authoritative configuration.
+2. From two independent external networks, confirm distinct resolved identities through the same ingress. Using a temporarily reduced staging auth budget, confirm exhausting one client's shared login/register bucket does not throttle the other. Confirm repeated requests from the same client retain one identity and that external forwarding values cannot select that identity.
+3. Verify requests from untrusted direct peers ignore forwarding headers. Recheck after a restart and an ingress/configuration change. Retain a dated result and the source of the trusted CIDRs; only then treat issue #8's Render acceptance criteria as verified.
+
+The Docker regression tests simulate known peers and forwarding chains; they do not verify Render's actual network topology. No live Render validation has been performed by those tests. Limiter state is local to each API process and resets on restart; multiple replicas need a shared edge limit or distributed limiter for one global quota.
+
+If authoritative ingress identity cannot be established, leave proxy trust empty and enforce anonymous authentication limits at a controlled edge. Configure a shared per-client rule for `POST /api/v1/auth/login` and `POST /api/v1/auth/register`, using the edge's validated connection identity, at 120 requests/minute with a burst of 60 (or a stricter equivalent supported by that provider). Apply it to every public hostname. Restrict origin access to that edge so the Render URL and alternate routes cannot bypass it. [Render web-service inbound restrictions require a Scale or Enterprise workspace](https://render.com/docs/inbound-ip-rules); otherwise use an origin authentication gate or a topology with equivalent origin protection before relying on edge enforcement. Verify both independent clients and origin restriction in staging. Render's built-in DDoS protection alone does not configure this application-specific rule. Keep the API's peer-based limits as defense in depth, allowing for clients sharing an ingress bucket.
+
 ### Public bug reporting
 
+Automatic public issue publication is disabled by default, even when a GitHub token is present. The app offers the user a manual GitHub filing flow after an unavailable response; opening and submitting that public report remains the user's action. No private report inbox is configured by this repository.
+
+To deliberately enable public automatic publication, an operator must enable both gates below. Review whether public automatic publication is appropriate for the deployment before enabling it:
+
 1. Enable Issues and Actions for `Roonil03/Flashstep-Microlearner`. In **Actions**, check that **Publish app bug report** is enabled on `main`.
-2. Create a fine-grained GitHub token scoped to this repository with **Actions → Read and write**. The workflow uses its own `GITHUB_TOKEN` with Issues write permission to publish the report.
-3. On Render, open the **flashstep-api** service and add `BUG_REPORT_GITHUB_TOKEN` under **Environment**. Save and deploy the backend. The Blueprint prompts for the secret on initial setup. For an existing service, enter the value in the dashboard. Rotate it there before it expires. For local Docker, use the backend's ignored `.env` file and recreate the app container.
+2. Set the repository Actions variable `BUG_REPORT_AUTOMATION_ENABLED` to `true`. Without this separate gate, the publication job is skipped, including dispatches from an older backend.
+3. Create a fine-grained GitHub token scoped to this repository with **Actions → Read and write**. The workflow uses its own `GITHUB_TOKEN` with Issues write permission to publish the report. On Render, add `BUG_REPORT_GITHUB_TOKEN` under **Environment** and explicitly set `BUG_REPORT_AUTOMATION_ENABLED=true`, then redeploy. The Blueprint defaults that flag to `false`. For local Docker, use the backend's ignored `.env` file and recreate the app container. Keep the token private and rotate it before expiry.
 4. When a user confirms a real public report, check **Actions → Publish app bug report** for the run, then **Issues** for the bot's post. A queued response means GitHub accepted the workflow request. If the job fails, inspect the run and rerun it after correcting the issue. The workflow checks for an existing report before posting again.
 
-If the token is missing or GitHub refuses access, check the backend logs for the configuration diagnostic. Users can file directly on GitHub when the app offers that option. After a timeout, wait one minute and retry the same report in the app. This preserves its ID for the workflow's duplicate check.
+To disable publication, remove or set the repository variable to `false` and set the backend flag to `false`. If the token is missing or GitHub refuses access, check the backend logs for the configuration diagnostic. Users can file directly on GitHub when the app offers that option. After a timeout, wait one minute and retry the same report in the app. This preserves its ID for the workflow's duplicate check.
 
 The backend remembers accepted and uncertain attempts for up to 30 days per running instance. After a restart or when filing manually, check existing Issues first and allow time for queued workflows to finish. A manually filed issue has a different author and cannot be matched by the bot's report marker.
 
@@ -163,6 +185,10 @@ make apk-debug
 
 ### Universal release APK
 
+Release builds require a dedicated private signing key and fail when signing configuration is missing or uses the Android debug signer. Keep the existing release signing identity for updates to an installed app. A newly signed build cannot update an app signed with another key.
+
+Copy `frontend/android/key.properties.example` to the ignored `frontend/android/key.properties`, then fill in the private keystore path, passwords and alias. Relative keystore paths are resolved from `frontend/android`. Alternatively, point `FLASHSTEP_SIGNING_PROPERTIES` to a protected properties file outside the checkout. Restrict access to both that file and the keystore to the release owner or CI secret store; never commit or upload either file. Debug builds continue to use the development signer.
+
 ```bash
 make apk-release
 ```
@@ -194,12 +220,9 @@ make apk-install-release
 
 A release APK only behaves like a normal end-user app if the frontend is configured to talk to a backend URL the phone can actually reach.
 
-That means one of these must be true:
-- the backend is deployed publicly, and `frontend/lib/core/config/api_config.dart` points to that public host
-- the phone is on the same network and `api_config.dart` points to your computer's LAN IP
-- or you are doing development over USB with `make phone-dev`
+All API requests use the same base URL. The default is `https://flashstep-api.onrender.com/api/v1`. To use another backend, build or run with `--dart-define=API_BASE_URL=https://your-backend.example/api/v1`; this replaces the previous local `api_config.dart` configuration. Release builds require HTTPS.
 
-If `api_config.dart` still uses `localhost`, only the USB/ADB dev flow will work on a real phone.
+For a debug build, set `API_BASE_URL` to your computer's LAN address when the phone is on the same network, or use `make phone-dev` for the USB/ADB flow with localhost. Local HTTP endpoints are supported in debug builds.
 
 ## Useful backend targets
 

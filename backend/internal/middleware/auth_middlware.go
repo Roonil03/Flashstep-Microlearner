@@ -3,7 +3,9 @@ package middleware
 import (
 	"backend/internal/httperror"
 	"backend/internal/maintenance"
+	"crypto/hmac"
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -13,17 +15,23 @@ import (
 	"github.com/google/uuid"
 )
 
-// RequireActiveUser revokes access immediately after account deletion, including existing JWTs.
-func RequireActiveUser(conn *sql.DB) gin.HandlerFunc {
+// RequireActiveUser checks account availability and the current credential stamp.
+func RequireActiveUser(conn *sql.DB, jwtSecret string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var active bool
-		if err := conn.QueryRowContext(c.Request.Context(), `SELECT EXISTS (SELECT 1 FROM users WHERE id=$1 AND is_deleted=false)`, c.GetString("user_id")).Scan(&active); err != nil {
+		var passwordHash string
+		err := conn.QueryRowContext(c.Request.Context(), `SELECT password_hash FROM users WHERE id=$1 AND is_deleted=false`, c.GetString("user_id")).Scan(&passwordHash)
+		if errors.Is(err, sql.ErrNoRows) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Your account is unavailable. Please sign in again."})
+			return
+		}
+		if err != nil {
 			httperror.Internal(c, err)
 			c.Abort()
 			return
 		}
-		if !active {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Your account is unavailable. Please sign in again."})
+		stamp := c.GetString("credential_stamp")
+		if stamp == "" || !hmac.Equal([]byte(stamp), []byte(utils.CredentialStamp(jwtSecret, passwordHash))) {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Please sign in again to reconnect your account.", "code": "session_revoked"})
 			return
 		}
 		c.Next()
@@ -83,6 +91,7 @@ func Auth(jwtSecret string) gin.HandlerFunc {
 		}
 		c.Set("user_id", userID.String())
 		c.Set("email", claims.Email)
+		c.Set("credential_stamp", claims.CredentialStamp)
 		c.Next()
 	}
 }

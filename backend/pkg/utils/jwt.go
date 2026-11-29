@@ -1,6 +1,9 @@
 package utils
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"time"
 
@@ -8,16 +11,25 @@ import (
 )
 
 type Claims struct {
-	UserID string `json:"user_id"`
-	Email  string `json:"email"`
+	UserID          string `json:"user_id"`
+	Email           string `json:"email"`
+	CredentialStamp string `json:"credential_stamp"`
 	jwt.RegisteredClaims
 }
 
-func GenerateJWT(secret, userID, email string, ttl time.Duration) (string, error) {
+func CredentialStamp(secret, passwordHash string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("flashstep:credential-stamp:v1:"))
+	mac.Write([]byte(passwordHash))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func GenerateJWT(secret, userID, email, passwordHash string, ttl time.Duration) (string, error) {
 	now := time.Now().UTC()
 	claims := Claims{
-		UserID: userID,
-		Email:  email,
+		UserID:          userID,
+		Email:           email,
+		CredentialStamp: CredentialStamp(secret, passwordHash),
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(now),

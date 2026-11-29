@@ -64,7 +64,7 @@ help:
 	@echo ""
 	@echo "Important"
 	@echo "  Release APKs only behave like a normal user app if the frontend points to a reachable backend URL."
-	@echo "  If api_config.dart still uses localhost, only 'make phone-dev' with adb reverse will work on a real Android phone."
+	@echo "  Set API_BASE_URL with --dart-define for another backend; 'make phone-dev' uses localhost through adb reverse."
 
 
 doctor:

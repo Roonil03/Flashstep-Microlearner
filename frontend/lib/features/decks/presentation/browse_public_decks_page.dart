@@ -23,6 +23,9 @@ class _BrowsePublicDecksPageState extends ConsumerState<BrowsePublicDecksPage> {
   final TextEditingController _searchController = TextEditingController();
   int _searchRevision = 0;
   String _loadedQuery = '';
+  String? _nextCursor;
+  bool _loadingMore = false;
+  String? _pageError;
 
   @override
   void initState() {
@@ -45,15 +48,19 @@ class _BrowsePublicDecksPageState extends ConsumerState<BrowsePublicDecksPage> {
     setState(() {
       _loading = true;
       _error = null;
+      _nextCursor = null;
+      _pageError = null;
+      _loadingMore = false;
     });
 
     try {
-      final decks = await ref
+      final page = await ref
           .read(deckRepositoryProvider)
-          .fetchPublicDecks(query);
+          .fetchPublicDeckPage(query: query);
       if (!mounted || revision != _searchRevision) return;
       setState(() {
-        _decks = decks;
+        _decks = page.decks;
+        _nextCursor = page.nextCursor;
         _loading = false;
         _loadedQuery = query;
       });
@@ -63,6 +70,27 @@ class _BrowsePublicDecksPageState extends ConsumerState<BrowsePublicDecksPage> {
         _error = networkErrorMessage(e);
         _loading = false;
       });
+    }
+  }
+
+  Future<void> _loadMore() async {
+    final cursor = _nextCursor;
+    if (_loading || _loadingMore || cursor == null) return;
+    final revision = _searchRevision;
+    setState(() { _loadingMore = true; _pageError = null; });
+    try {
+      final page = await ref.read(deckRepositoryProvider)
+          .fetchPublicDeckPage(query: _loadedQuery, cursor: cursor);
+      if (!mounted || revision != _searchRevision) return;
+      setState(() {
+        final seen = _decks.map((deck) => deck.id).toSet();
+        _decks = [..._decks, ...page.decks.where((deck) => seen.add(deck.id))];
+        _nextCursor = page.nextCursor;
+        _loadingMore = false;
+      });
+    } catch (error) {
+      if (!mounted || revision != _searchRevision) return;
+      setState(() { _pageError = networkErrorMessage(error); _loadingMore = false; });
     }
   }
 
@@ -303,7 +331,7 @@ class _BrowsePublicDecksPageState extends ConsumerState<BrowsePublicDecksPage> {
                       _pageInset(context),
                       24,
                     ),
-                    itemCount: _decks.length + 1,
+                    itemCount: _decks.length + 1 + (_nextCursor != null ? 1 : 0),
                     separatorBuilder: (_, __) => const Divider(height: 1),
                     itemBuilder: (context, index) {
                       if (index == 0) {
@@ -312,6 +340,18 @@ class _BrowsePublicDecksPageState extends ConsumerState<BrowsePublicDecksPage> {
                           description:
                               'Find a topic and add an editable copy to your library.',
                           count: '${_decks.length} results',
+                        );
+                      }
+                      if (index == _decks.length + 1) {
+                        return Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(children: [
+                            if (_pageError != null) Text(_pageError!),
+                            FilledButton(
+                              onPressed: _loadingMore ? null : _loadMore,
+                              child: Text(_loadingMore ? 'Loading…' : 'Load more'),
+                            ),
+                          ]),
                         );
                       }
                       final deck = _decks[index - 1];

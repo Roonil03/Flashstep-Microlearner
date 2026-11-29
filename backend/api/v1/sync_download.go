@@ -2,7 +2,6 @@ package v1
 
 import (
 	"backend/internal/db"
-	"backend/internal/httperror"
 	"database/sql"
 	"github.com/gin-gonic/gin"
 	"strings"
@@ -27,22 +26,22 @@ func SyncDownload(c *gin.Context) {
 	ctx := c.Request.Context()
 	tx, err := db.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
-		httperror.Internal(c, err)
+		contentFailure(c, err)
 		return
 	}
 	defer tx.Rollback()
-	decks, err := readSyncDecks(ctx, tx, `WHERE d.user_id=$1 AND d.updated_at>$2 ORDER BY d.updated_at,d.created_at,d.id`, user, since)
+	decks, err := readSyncDecks(ctx, tx, `WHERE d.user_id=$1 AND d.updated_at>$2 ORDER BY d.updated_at,d.created_at,d.id LIMIT 1001`, user, since)
 	if err != nil {
-		httperror.Internal(c, err)
+		contentFailure(c, err)
 		return
 	}
-	cards, err := readSyncCards(ctx, tx, `WHERE d.user_id=$1 AND c.updated_at>$2 ORDER BY c.updated_at,c.created_at,c.id`, user, since)
+	cards, err := readSyncCards(ctx, tx, `WHERE d.user_id=$1 AND c.updated_at>$2 ORDER BY c.updated_at,c.created_at,c.id LIMIT 1001`, user, since)
 	if err != nil {
-		httperror.Internal(c, err)
+		contentFailure(c, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		httperror.Internal(c, err)
+		contentFailure(c, err)
 		return
 	}
 	c.JSON(200, gin.H{"decks": decks, "cards": cards})

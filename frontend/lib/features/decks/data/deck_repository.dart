@@ -3,10 +3,10 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
-import '../../../core/config/api_config.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/network/providers.dart';
 import '../../../core/storage/app_database.dart' as db;
 import '../../../core/storage/database_provider.dart';
 import '../../../core/storage/session_storage.dart';
@@ -17,9 +17,16 @@ final _uuid = Uuid();
 final deckRepositoryProvider = Provider<DeckRepository>((ref) {
   return DeckRepository(
     database: ref.watch(appDatabaseProvider),
-    storage: const SessionStorage(),
+    storage: ref.watch(sessionStorageProvider),
+    apiClient: ref.watch(apiClientProvider),
   );
 });
+
+class PublicDeckPage {
+  final List<PublicDeckSummary> decks;
+  final String? nextCursor;
+  const PublicDeckPage(this.decks, this.nextCursor);
+}
 
 class PublicDeckSummary {
   final String id;
@@ -87,12 +94,15 @@ class DeckRepository {
 
   final db.AppDatabase _database;
   final SessionStorage _storage;
+  final ApiClient _apiClient;
 
   DeckRepository({
     required db.AppDatabase database,
     required SessionStorage storage,
+    ApiClient? apiClient,
   }) : _database = database,
-       _storage = storage;
+       _storage = storage,
+       _apiClient = apiClient ?? ApiClient();
 
   String _generateId() => _uuid.v4();
 
@@ -1037,35 +1047,47 @@ class DeckRepository {
     _database.heldDeckDeletions.remove(deletion.snapshot.id);
   }
 
-  Future<List<PublicDeckSummary>> fetchPublicDecks([String? query]) async {
+  Future<List<PublicDeckSummary>> fetchPublicDecks([String? query]) async =>
+      (await fetchPublicDeckPage(query: query)).decks;
+
+  Future<PublicDeckPage> fetchPublicDeckPage({
+    String? query,
+    String? cursor,
+  }) async {
     final token = await _storage.readToken();
     if (token == null || token.isEmpty) {
       throw StateError('You must be signed in to browse public decks.');
     }
-
-    var url = '${ApiConfig.baseUrl}/decks/public';
-    if (query != null && query.trim().isNotEmpty) {
-      final encodedQuery = Uri.encodeQueryComponent(query.trim());
-      url += '?search=$encodedQuery';
-    }
-
-    final response = await http
-        .get(Uri.parse(url), headers: {'Authorization': 'Bearer $token'})
+    final search = query?.trim() ?? '';
+    final response = await _apiClient
+        .request(
+          'GET',
+          '/decks/public',
+          queryParameters: {
+            'paged': 'true',
+            'limit': '25',
+            if (search.isNotEmpty) 'search': search,
+            if (cursor != null) 'cursor': cursor,
+          },
+          headers: {'Authorization': 'Bearer $token'},
+        )
         .timeout(const Duration(seconds: 30));
-
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiRequestException(apiErrorMessage(response));
     }
-
     final decoded = jsonDecode(response.body);
-    if (decoded is! List) {
-      return const [];
+    // Older servers still return the legacy array shape.
+    final records = decoded is List ? decoded : (decoded as Map)['decks'];
+    if (records is! List) {
+      throw const FormatException('Invalid public deck page');
     }
-
-    return decoded
-        .whereType<Map<String, dynamic>>()
-        .map(PublicDeckSummary.fromJson)
-        .toList(growable: false);
+    return PublicDeckPage(
+      records
+          .whereType<Map<String, dynamic>>()
+          .map(PublicDeckSummary.fromJson)
+          .toList(growable: false),
+      decoded is Map ? decoded['next_cursor'] as String? : null,
+    );
   }
 
   Future<String> downloadPublicDeck(String sourceDeckId) async {
@@ -1076,9 +1098,10 @@ class DeckRepository {
 
     final localUserId = await _requireUserId();
 
-    final response = await http
-        .post(
-          Uri.parse('${ApiConfig.baseUrl}/decks/$sourceDeckId/download'),
+    final response = await _apiClient
+        .request(
+          'POST',
+          '/decks/${Uri.encodeComponent(sourceDeckId)}/download',
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
