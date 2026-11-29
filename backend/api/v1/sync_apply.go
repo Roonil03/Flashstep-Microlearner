@@ -66,6 +66,10 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 	if err := lockSyncUpload(ctx, tx, user); err != nil {
 		return err
 	}
+	before, err := readContentUsage(ctx, tx, user)
+	if err != nil {
+		return err
+	}
 	claims := []string{}
 	for _, d := range decks {
 		claims = append(claims, "deck:"+d.ID.String())
@@ -234,6 +238,8 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 			continue
 		}
 		if d.IsDeleted {
+			// Tombstones retain identity and revisions, not unbounded incoming text.
+			d.Description = nil
 			d.UpdatedAt = time.Now().UTC()
 		}
 		if d.Version == 0 {
@@ -412,6 +418,7 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 			}
 		}
 		if c.IsDeleted {
+			c.Front, c.Back = "", ""
 			c.UpdatedAt = time.Now().UTC()
 		}
 		if c.Version == 0 {
@@ -502,6 +509,9 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 			return invalidSync("review log id collision")
 		}
 	}
+	if err := checkContentUsage(ctx, tx, user, before); err != nil {
+		return err
+	}
 	progress := repositories.NewProgressRepository()
 	for _, id := range sortedSyncIDs(impactedCards) {
 		if err := progress.RecomputeUserCardProgress(ctx, tx, user.String(), id.String()); err != nil {
@@ -529,6 +539,9 @@ func sortedSyncIDs[T any](values map[uuid.UUID]T) []uuid.UUID {
 }
 
 func syncErrorStatus(err error) int {
+	if errors.Is(err, errContentBudget) {
+		return 409
+	}
 	var input *syncInputError
 	if errors.As(err, &input) {
 		return 400

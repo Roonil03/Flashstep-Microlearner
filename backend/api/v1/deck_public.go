@@ -5,8 +5,11 @@ import (
 	"backend/internal/httperror"
 	"backend/internal/httpinput"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,29 +35,30 @@ func GetPublicDecks(c *gin.Context) {
 		return
 	}
 
-	query := `
-		SELECT d.id, d.user_id, d.title, d.description, d.updated_at, d.version,
-		       u.username,
-		       COUNT(c.id) FILTER (WHERE c.is_deleted=false) AS card_count
-		FROM decks d
-		JOIN users u ON u.id = d.user_id
-		LEFT JOIN cards c ON c.deck_id = d.id
-		WHERE d.is_public=true
-		  AND d.is_deleted=false
-		  AND u.is_deleted=false
-		  AND d.user_id <> $1
-	`
-	args := []interface{}{userID}
-
-	if searchQuery != "" {
-		query += ` AND d.title ILIKE '%' || $2 || '%'`
-		args = append(args, searchQuery)
+	limit := 25
+	if raw := c.Query("limit"); raw != "" {
+		limit, err = strconv.Atoi(raw)
+		if err != nil || limit < 1 || limit > 50 {
+			c.JSON(400, gin.H{"error": "limit must be between 1 and 50"})
+			return
+		}
 	}
-
-	query += `
-		GROUP BY d.id, d.user_id, d.title, d.description, d.updated_at, d.version, u.username
-		ORDER BY d.updated_at DESC, d.title ASC
-	`
+	cursor, err := decodePublicCursor(c.Query("cursor"))
+	if err != nil {
+		c.JSON(400, gin.H{"error": "invalid cursor"})
+		return
+	}
+	// Select the page before counting child rows; summarize legacy descriptions in SQL.
+	query := `WITH page AS (
+ SELECT d.id,d.user_id,d.title,left(d.description,1024) AS description,d.updated_at,d.version,u.username
+ FROM decks d JOIN users u ON u.id=d.user_id
+ WHERE d.is_public AND NOT d.is_deleted AND NOT u.is_deleted AND d.user_id<>$1
+ AND ($2='' OR d.title ILIKE '%'||$2||'%')
+ AND ($3::timestamptz IS NULL OR (d.updated_at,d.id)<($3::timestamptz,$4::uuid))
+ ORDER BY d.updated_at DESC,d.id DESC LIMIT $5)
+ SELECT p.*, (SELECT count(*) FROM cards c WHERE c.deck_id=p.id AND NOT c.is_deleted)
+ FROM page p ORDER BY p.updated_at DESC,p.id DESC`
+	args := []any{userID, searchQuery, cursor.timestamp(), cursor.ID, limit + 1}
 
 	rows, err := db.DB.QueryContext(c.Request.Context(), query, args...)
 	if err != nil {
@@ -64,6 +68,8 @@ func GetPublicDecks(c *gin.Context) {
 	defer rows.Close()
 
 	publicDecks := make([]gin.H, 0)
+	var next any
+	var last publicCursor
 	for rows.Next() {
 		var deckID, ownerID uuid.UUID
 		var title string
@@ -87,6 +93,11 @@ func GetPublicDecks(c *gin.Context) {
 			return
 		}
 
+		if len(publicDecks) == limit {
+			next = encodePublicCursor(last)
+			break
+		}
+		last = publicCursor{UpdatedAt: updatedAt, ID: deckID}
 		publicDecks = append(publicDecks, gin.H{
 			"id":             deckID.String(),
 			"user_id":        ownerID.String(),
@@ -104,6 +115,11 @@ func GetPublicDecks(c *gin.Context) {
 		return
 	}
 
+	if c.Query("paged") == "true" {
+		c.JSON(http.StatusOK, gin.H{"decks": publicDecks, "next_cursor": next})
+		return
+	}
+	// Keep the legacy array shape with an explicit bound.
 	c.JSON(http.StatusOK, publicDecks)
 }
 
@@ -130,12 +146,23 @@ func DownloadPublicDeck(c *gin.Context) {
 		_ = tx.Rollback()
 	}()
 
+	ctx := c.Request.Context()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, userID.String()); err != nil {
+		httperror.Internal(c, err)
+		return
+	}
+	before, err := readContentUsage(ctx, tx, userID)
+	if err != nil {
+		contentFailure(c, err)
+		return
+	}
 	var sourceOwnerID uuid.UUID
 	var sourceTitle string
 	var sourceDescription *string
 	var sourceOwnerUsername string
+	var sourceWithinLimit bool
 	err = tx.QueryRowContext(c.Request.Context(), `
-		SELECT d.user_id, d.title, d.description, u.username
+		SELECT d.user_id, d.title, CASE WHEN octet_length(COALESCE(d.description,''))<=$2 THEN d.description END, u.username, octet_length(COALESCE(d.description,''))<=$2
 		FROM decks d
 		JOIN users u ON u.id = d.user_id
 		WHERE d.id=$1
@@ -143,11 +170,12 @@ func DownloadPublicDeck(c *gin.Context) {
 		  AND d.is_deleted=false
 		  AND u.is_deleted=false
 		FOR SHARE OF d, u
-	`, sourceDeckID).Scan(
+	`, sourceDeckID, maxDescriptionBytes).Scan(
 		&sourceOwnerID,
 		&sourceTitle,
 		&sourceDescription,
 		&sourceOwnerUsername,
+		&sourceWithinLimit,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -158,6 +186,10 @@ func DownloadPublicDeck(c *gin.Context) {
 		return
 	}
 
+	if !sourceWithinLimit {
+		contentFailure(c, errContentBudget)
+		return
+	}
 	if sourceOwnerID == userID {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "you already own this public deck"})
 		return
@@ -196,17 +228,18 @@ func DownloadPublicDeck(c *gin.Context) {
 	}
 
 	type sourceCard struct {
-		Front string
-		Back  string
+		Front       string
+		Back        string
+		WithinLimit bool
 	}
 
 	cardRows, err := tx.QueryContext(c.Request.Context(), `
-	SELECT front, back
+	SELECT CASE WHEN octet_length(front)<=$2 THEN front ELSE '' END, CASE WHEN octet_length(back)<=$2 THEN back ELSE '' END, octet_length(front)<=$2 AND octet_length(back)<=$2
 	FROM cards
 	WHERE deck_id=$1
 	  AND is_deleted=false
-	ORDER BY created_at ASC, id ASC
-`, sourceDeckID)
+	ORDER BY created_at ASC, id ASC LIMIT 51 FOR SHARE
+`, sourceDeckID, maxCardTextBytes)
 	if err != nil {
 		httperror.Internal(c, err)
 		return
@@ -215,9 +248,14 @@ func DownloadPublicDeck(c *gin.Context) {
 	sourceCards := make([]sourceCard, 0)
 	for cardRows.Next() {
 		var row sourceCard
-		if err := cardRows.Scan(&row.Front, &row.Back); err != nil {
+		if err := cardRows.Scan(&row.Front, &row.Back, &row.WithinLimit); err != nil {
 			_ = cardRows.Close()
 			httperror.Internal(c, err)
+			return
+		}
+		if !row.WithinLimit || len(sourceCards) == maxCardsPerDeck {
+			cardRows.Close()
+			contentFailure(c, errContentBudget)
 			return
 		}
 		sourceCards = append(sourceCards, row)
@@ -269,6 +307,10 @@ func DownloadPublicDeck(c *gin.Context) {
 		})
 	}
 
+	if err := checkContentUsage(ctx, tx, userID, before); err != nil {
+		contentFailure(c, err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		httperror.Internal(c, err)
 		return
@@ -311,4 +353,41 @@ func DownloadPublicDeck(c *gin.Context) {
 		"source_owner_id":       sourceOwnerID.String(),
 		"source_owner_username": sourceOwnerUsername,
 	})
+}
+
+// Preserve database precision when paging equal-time rows.
+type publicCursor struct {
+	UpdatedAt time.Time `json:"at"`
+	ID        uuid.UUID `json:"id"`
+}
+
+func (p publicCursor) timestamp() any {
+	if p.UpdatedAt.IsZero() {
+		return nil
+	}
+	return p.UpdatedAt
+}
+func encodePublicCursor(p publicCursor) string {
+	b, _ := json.Marshal(p)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+func decodePublicCursor(raw string) (publicCursor, error) {
+	var p publicCursor
+	if raw == "" {
+		return p, nil
+	}
+	if len(raw) > 256 {
+		return p, errors.New("invalid cursor")
+	}
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return p, err
+	}
+	if err = json.Unmarshal(b, &p); err != nil {
+		return p, err
+	}
+	if p.UpdatedAt.IsZero() || p.UpdatedAt.Year() < 1 || p.UpdatedAt.Year() > 9998 || p.ID == uuid.Nil {
+		return p, errors.New("invalid cursor")
+	}
+	return p, nil
 }

@@ -19,11 +19,11 @@ func GetDecks(c *gin.Context) {
 	}
 
 	rows, err := db.DB.QueryContext(c.Request.Context(), `
-		SELECT id, user_id, title, description, is_public, created_at, updated_at, version, is_deleted
+		SELECT id, user_id, title, CASE WHEN octet_length(COALESCE(description,''))<=4096 THEN description END, is_public, created_at, updated_at, version, is_deleted, octet_length(COALESCE(description,''))<=4096
 		FROM decks
 		WHERE user_id=$1
 		  AND is_deleted=false
-		ORDER BY updated_at DESC, created_at DESC, id DESC
+		ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 201
 	`, userID)
 	if err != nil {
 		httperror.Internal(c, err)
@@ -39,7 +39,7 @@ func GetDecks(c *gin.Context) {
 		var isPublic bool
 		var createdAt, updatedAt time.Time
 		var version int
-		var isDeleted bool
+		var isDeleted, withinLimit bool
 
 		if err := rows.Scan(
 			&id,
@@ -51,11 +51,16 @@ func GetDecks(c *gin.Context) {
 			&updatedAt,
 			&version,
 			&isDeleted,
+			&withinLimit,
 		); err != nil {
 			httperror.Internal(c, err)
 			return
 		}
 
+		if !withinLimit || len(decks) == maxRetainedDecks {
+			contentFailure(c, errReadBudget)
+			return
+		}
 		decks = append(decks, gin.H{
 			"id":          id.String(),
 			"user_id":     ownerID.String(),

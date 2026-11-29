@@ -710,14 +710,19 @@ class DeckSyncService {
               )
               .toList();
       seen.addAll(ids);
-      for (var offset = 0; offset < changed.length; offset += 25) {
-        final group = changed.skip(offset).take(25).toList();
+      final groups = <List<Map<String, dynamic>>>[
+        for (var offset = 0; offset < changed.length; offset += 25)
+          changed.skip(offset).take(25).toList(),
+      ];
+      for (var groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+        final group = groups[groupIndex];
         final deckIds = group.map((e) => e['id'] as String).toList();
         String? cardCursor;
         var completeCards = authoritative;
         final cardVisited = <String>{};
         final seenCards = <String>{};
         final missingDecks = <String>{};
+        var splitGroup = false;
         do {
           final fetched = await _request(
             session,
@@ -728,6 +733,18 @@ class DeckSyncService {
               if (cardCursor != null) 'cursor': cardCursor,
             },
           );
+          if (fetched.statusCode == 413 && group.length > 1) {
+            // Each retry has fewer decks, bounding the split tree at singleton
+            // requests. Restart both halves so earlier card pages remain part
+            // of their complete snapshot before cleanup or fingerprint caching.
+            final middle = group.length ~/ 2;
+            groups.insertAll(groupIndex + 1, [
+              group.sublist(0, middle),
+              group.sublist(middle),
+            ]);
+            splitGroup = true;
+            break;
+          }
           _requireSuccess(fetched, 'Download');
           final value = jsonDecode(fetched.body) as Map<String, dynamic>;
           completeCards &= value['reconciliation_version'] == 1;
@@ -767,6 +784,7 @@ class DeckSyncService {
             throw const FormatException('Repeated card cursor');
           }
         } while (cardCursor != null);
+        if (splitGroup) continue;
         // A partial page cannot prove that an omitted local card is gone.
         if (completeCards) {
           final localCards =

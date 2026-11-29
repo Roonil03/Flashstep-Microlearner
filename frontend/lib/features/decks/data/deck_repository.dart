@@ -22,6 +22,12 @@ final deckRepositoryProvider = Provider<DeckRepository>((ref) {
   );
 });
 
+class PublicDeckPage {
+  final List<PublicDeckSummary> decks;
+  final String? nextCursor;
+  const PublicDeckPage(this.decks, this.nextCursor);
+}
+
 class PublicDeckSummary {
   final String id;
   final String userId;
@@ -1041,35 +1047,47 @@ class DeckRepository {
     _database.heldDeckDeletions.remove(deletion.snapshot.id);
   }
 
-  Future<List<PublicDeckSummary>> fetchPublicDecks([String? query]) async {
+  Future<List<PublicDeckSummary>> fetchPublicDecks([String? query]) async =>
+      (await fetchPublicDeckPage(query: query)).decks;
+
+  Future<PublicDeckPage> fetchPublicDeckPage({
+    String? query,
+    String? cursor,
+  }) async {
     final token = await _storage.readToken();
     if (token == null || token.isEmpty) {
       throw StateError('You must be signed in to browse public decks.');
     }
-
     final search = query?.trim() ?? '';
     final response = await _apiClient
         .request(
           'GET',
           '/decks/public',
-          queryParameters: {if (search.isNotEmpty) 'search': search},
+          queryParameters: {
+            'paged': 'true',
+            'limit': '25',
+            if (search.isNotEmpty) 'search': search,
+            if (cursor != null) 'cursor': cursor,
+          },
           headers: {'Authorization': 'Bearer $token'},
         )
         .timeout(const Duration(seconds: 30));
-
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiRequestException(apiErrorMessage(response));
     }
-
     final decoded = jsonDecode(response.body);
-    if (decoded is! List) {
-      return const [];
+    // Older servers still return the legacy array shape.
+    final records = decoded is List ? decoded : (decoded as Map)['decks'];
+    if (records is! List) {
+      throw const FormatException('Invalid public deck page');
     }
-
-    return decoded
-        .whereType<Map<String, dynamic>>()
-        .map(PublicDeckSummary.fromJson)
-        .toList(growable: false);
+    return PublicDeckPage(
+      records
+          .whereType<Map<String, dynamic>>()
+          .map(PublicDeckSummary.fromJson)
+          .toList(growable: false),
+      decoded is Map ? decoded['next_cursor'] as String? : null,
+    );
   }
 
   Future<String> downloadPublicDeck(String sourceDeckId) async {

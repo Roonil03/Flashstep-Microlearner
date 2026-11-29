@@ -16,8 +16,8 @@ func GetDeckCards(c *gin.Context) {
 		return
 	}
 	rows, err := db.DB.QueryContext(c.Request.Context(), `
-		SELECT c.id, c.deck_id, c.front, c.back, c.state,
-		       c.due_timestamp, c.updated_at, c.version, c.is_deleted, d.user_id=$2 AS is_owner
+		SELECT c.id, c.deck_id, CASE WHEN octet_length(c.front)<=16384 THEN c.front ELSE '' END, CASE WHEN octet_length(c.back)<=16384 THEN c.back ELSE '' END, c.state,
+		       c.due_timestamp, c.updated_at, c.version, c.is_deleted, octet_length(c.front)<=16384 AND octet_length(c.back)<=16384, d.user_id=$2 AS is_owner
 		FROM cards c
 		JOIN decks d ON c.deck_id = d.id
  JOIN users u ON u.id=d.user_id AND NOT u.is_deleted
@@ -25,7 +25,7 @@ func GetDeckCards(c *gin.Context) {
 		  AND c.is_deleted=false
 		  AND d.is_deleted=false
 		  AND (d.user_id=$2 OR d.is_public=true)
-		ORDER BY c.created_at DESC
+		ORDER BY c.created_at DESC LIMIT 51
 	`, deckID, userID)
 	if err != nil {
 		httperror.Internal(c, err)
@@ -38,7 +38,7 @@ func GetDeckCards(c *gin.Context) {
 		var due *time.Time
 		var updatedAt time.Time
 		var version int
-		var isDeleted, isOwner bool
+		var isDeleted, withinLimit, isOwner bool
 		if err := rows.Scan(
 			&id,
 			&resolvedDeckID,
@@ -49,9 +49,14 @@ func GetDeckCards(c *gin.Context) {
 			&updatedAt,
 			&version,
 			&isDeleted,
+			&withinLimit,
 			&isOwner,
 		); err != nil {
 			httperror.Internal(c, err)
+			return
+		}
+		if !withinLimit || len(cards) == maxCardsPerDeck {
+			contentFailure(c, errReadBudget)
 			return
 		}
 		card := gin.H{
