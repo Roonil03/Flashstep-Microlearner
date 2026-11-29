@@ -155,6 +155,10 @@ make apk-debug
 
 ### Universal release APK
 
+Release builds require a dedicated private signing key and fail when signing configuration is missing or uses the Android debug signer. Keep the existing release signing identity for updates to an installed app. A newly signed build cannot update an app signed with another key.
+
+Copy `frontend/android/key.properties.example` to the ignored `frontend/android/key.properties`, then fill in the private keystore path, passwords and alias. Relative keystore paths are resolved from `frontend/android`. Alternatively, point `FLASHSTEP_SIGNING_PROPERTIES` to a protected properties file outside the checkout. Restrict access to both that file and the keystore to the release owner or CI secret store; never commit or upload either file. Debug builds continue to use the development signer.
+
 ```bash
 make apk-release
 ```
