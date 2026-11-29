@@ -3,10 +3,10 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
-import '../../../core/config/api_config.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/network/providers.dart';
 import '../../../core/storage/app_database.dart' as db;
 import '../../../core/storage/database_provider.dart';
 import '../../../core/storage/session_storage.dart';
@@ -17,7 +17,8 @@ final _uuid = Uuid();
 final deckRepositoryProvider = Provider<DeckRepository>((ref) {
   return DeckRepository(
     database: ref.watch(appDatabaseProvider),
-    storage: const SessionStorage(),
+    storage: ref.watch(sessionStorageProvider),
+    apiClient: ref.watch(apiClientProvider),
   );
 });
 
@@ -93,12 +94,15 @@ class DeckRepository {
 
   final db.AppDatabase _database;
   final SessionStorage _storage;
+  final ApiClient _apiClient;
 
   DeckRepository({
     required db.AppDatabase database,
     required SessionStorage storage,
+    ApiClient? apiClient,
   }) : _database = database,
-       _storage = storage;
+       _storage = storage,
+       _apiClient = apiClient ?? ApiClient();
 
   String _generateId() => _uuid.v4();
 
@@ -1051,16 +1055,19 @@ class DeckRepository {
     if (token == null || token.isEmpty) {
       throw StateError('You must be signed in to browse public decks.');
     }
-    final uri = Uri.parse('${ApiConfig.baseUrl}/decks/public').replace(
-      queryParameters: {
-        'paged': 'true',
-        'limit': '25',
-        if (query != null && query.trim().isNotEmpty) 'search': query.trim(),
-        if (cursor != null) 'cursor': cursor,
-      },
-    );
-    final response = await http
-        .get(uri, headers: {'Authorization': 'Bearer $token'})
+    final search = query?.trim() ?? '';
+    final response = await _apiClient
+        .request(
+          'GET',
+          '/decks/public',
+          queryParameters: {
+            'paged': 'true',
+            'limit': '25',
+            if (search.isNotEmpty) 'search': search,
+            if (cursor != null) 'cursor': cursor,
+          },
+          headers: {'Authorization': 'Bearer $token'},
+        )
         .timeout(const Duration(seconds: 30));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw ApiRequestException(apiErrorMessage(response));
@@ -1084,9 +1091,10 @@ class DeckRepository {
 
     final localUserId = await _requireUserId();
 
-    final response = await http
-        .post(
-          Uri.parse('${ApiConfig.baseUrl}/decks/$sourceDeckId/download'),
+    final response = await _apiClient
+        .request(
+          'POST',
+          '/decks/${Uri.encodeComponent(sourceDeckId)}/download',
           headers: {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
