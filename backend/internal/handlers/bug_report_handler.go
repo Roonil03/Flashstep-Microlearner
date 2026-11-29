@@ -29,13 +29,22 @@ type BugReportHandler struct {
 }
 
 func NewBugReportHandler(db *sql.DB, jwtSecret string) *BugReportHandler {
+	// Public bot publication is an explicit operator opt-in. A configured token
+	// alone must not activate public posting for newly deployed instances.
+	automationEnabled := os.Getenv("BUG_REPORT_AUTOMATION_ENABLED") == "true"
+	token := ""
+	if automationEnabled {
+		token = strings.TrimSpace(os.Getenv("BUG_REPORT_GITHUB_TOKEN"))
+	}
 	h := &BugReportHandler{
-		db: db, token: strings.TrimSpace(os.Getenv("BUG_REPORT_GITHUB_TOKEN")),
+		db: db, token: token,
 		client:  &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		reports: &bugReportLimiter{entries: make(map[string]*bugReportReservation)},
 		idKey:   []byte(jwtSecret),
 	}
-	if h.token == "" {
+	if !automationEnabled {
+		log.Print("Automatic public bug reporting is disabled; users can file manually on GitHub")
+	} else if h.token == "" {
 		log.Print("Bug reporting disabled: configure BUG_REPORT_GITHUB_TOKEN on the backend service with access to the target repository and Actions write permission")
 	}
 	return h
