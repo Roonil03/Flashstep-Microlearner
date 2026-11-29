@@ -136,7 +136,7 @@ func syncTestDBMigrations(t *testing.T, summaries bool) *sql.DB {
 	})
 	files := []string{"01_init.sql"}
 	if summaries {
-		files = append(files, "02_review_summaries.sql")
+		files = append(files, "02_review_summaries.sql", "03_review_cache_revisions.sql")
 	}
 	for _, file := range files {
 		migration, err := os.ReadFile("../../migrations/" + file)

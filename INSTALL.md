@@ -51,11 +51,21 @@ make frontend-codegen
 ## Local development flows
 ### Review summary upgrade
 
-Apply `backend/migrations/02_review_summaries.sql` explicitly before deploying
+Apply `backend/migrations/02_review_summaries.sql`, then
+`backend/migrations/03_review_cache_revisions.sql` explicitly before deploying
 the backend that uses review summaries. The existing `make backend-migrate`
-workflow applies SQL files in filename order; fresh Docker databases also apply
-both scripts in that order. Startup verifies the summary tables and maintenance
-trigger and never applies migrations.
+workflow applies every SQL file in filename order; fresh Docker databases apply
+`01_init.sql`, `02_review_summaries.sql`, and `03_review_cache_revisions.sql` in
+that order. Databases already using review summaries still need the third
+migration. Startup verifies the summary/cache tables and maintenance triggers
+and never applies migrations.
+
+Uploads maintain compact card/day summaries and invalidate deck streak caches.
+Deck performance refreshes its cache on the first read after history changes,
+card moves/purges, or a UTC date change. Repeated reads reuse the cache. Dashboard
+deck counts read card summaries directly; its user streak is also cached by
+history revision and UTC date. The manifest reads a constant-size history
+revision instead of counting all review logs.
 
 Plan a maintenance window for this upgrade: the migration builds an index and
 reconciles existing review history in one transaction, temporarily blocking

@@ -86,6 +86,9 @@ func (r *AnalyticsRepository) DeckPerformance(ctx context.Context, userID, deckI
 	if err := r.RefreshUserAnalytics(ctx, userID, time.Now().UTC()); err != nil {
 		return out, err
 	}
+	if err := NewProgressRepository().RefreshDeckProgress(ctx, r.DB, userID, deckID, time.Now().UTC()); err != nil {
+		return out, err
+	}
 	err := r.DB.QueryRowContext(ctx, `
 		SELECT
 			d.id,
@@ -238,7 +241,10 @@ func (r *AnalyticsRepository) Dashboard(ctx context.Context, userID string, rang
 		_ = json.Unmarshal(accuracyTrendRaw, &accuracyTrend)
 	}
 
-	currentStreak, _ := r.userCurrentStreak(ctx, userID)
+	currentStreak, err := r.userCurrentStreak(ctx, userID)
+	if err != nil {
+		return models.AnalyticsDashboard{}, err
+	}
 	deckInsights, err := r.deckInsights(ctx, userID)
 	if err != nil {
 		return models.AnalyticsDashboard{}, err
@@ -279,44 +285,41 @@ func (r *AnalyticsRepository) Dashboard(ctx context.Context, userID string, rang
 }
 
 func (r *AnalyticsRepository) userCurrentStreak(ctx context.Context, userID string) (int, error) {
-	rows, err := r.DB.QueryContext(ctx, `
-		SELECT day
-		FROM review_day_totals
-		WHERE user_id = $1
-		ORDER BY day DESC
-	`, userID)
+	tx, err := r.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	var days []time.Time
-	for rows.Next() {
-		var day time.Time
-		if err := rows.Scan(&day); err != nil {
-			return 0, err
-		}
-		days = append(days, utcDay(day))
-	}
-	if err := rows.Err(); err != nil {
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, userID); err != nil {
 		return 0, err
 	}
-	if len(days) == 0 {
-		return 0, nil
+	if _, err = tx.ExecContext(ctx, `INSERT INTO review_user_state(user_id) SELECT id FROM users WHERE id=$1 ON CONFLICT DO NOTHING`, userID); err != nil {
+		return 0, err
 	}
 	today := utcDay(time.Now().UTC())
-	if !days[0].Equal(today) {
-		return 0, nil
+	var revision, computedRevision int64
+	var computedDay sql.NullTime
+	var streak int
+	err = tx.QueryRowContext(ctx, `SELECT revision,computed_revision,computed_day,current_streak FROM review_user_state WHERE user_id=$1`, userID).
+		Scan(&revision, &computedRevision, &computedDay, &streak)
+	if err != nil {
+		return 0, err
 	}
-	streak := 1
-	for i := 1; i < len(days); i++ {
-		expected := days[i-1].AddDate(0, 0, -1)
-		if days[i].Equal(expected) {
-			streak++
-			continue
+	if revision != computedRevision || !computedDay.Valid || !computedDay.Time.Equal(today) {
+		// Each step uses the (user_id,day) primary key and stops at the first
+		// missing day. Cache even a zero result instead of scanning on each poll.
+		err = tx.QueryRowContext(ctx, `WITH RECURSIVE run(day) AS (
+			SELECT $2::date WHERE $2::date=(SELECT max(day) FROM review_day_totals WHERE user_id=$1)
+			UNION ALL SELECT r.day-1 FROM run r JOIN review_day_totals d ON d.user_id=$1 AND d.day=r.day-1
+		) SELECT count(*) FROM run`, userID, today).Scan(&streak)
+		if err != nil {
+			return 0, err
 		}
-		break
+		if _, err = tx.ExecContext(ctx, `UPDATE review_user_state SET computed_revision=revision,computed_day=$2,current_streak=$3 WHERE user_id=$1`, userID, today, streak); err != nil {
+			return 0, err
+		}
 	}
-	return streak, nil
+	return streak, tx.Commit()
 }
 
 func (r *AnalyticsRepository) deckInsights(ctx context.Context, userID string) ([]models.DeckAnalyticsInsight, error) {
@@ -326,15 +329,15 @@ func (r *AnalyticsRepository) deckInsights(ctx context.Context, userID string) (
 			d.title,
 			COUNT(c.id) FILTER (WHERE c.is_deleted = false) AS total_cards,
 			COUNT(c.id) FILTER (WHERE c.is_deleted = false AND c.due_timestamp IS NOT NULL AND c.due_timestamp <= $2) AS due_cards,
-			COALESCE(up.total_reviews, 0) AS reviewed_count,
-			COALESCE(up.correct_reviews, 0) AS correct_count,
+			COALESCE(SUM(up.total_reviews), 0) AS reviewed_count,
+			COALESCE(SUM(up.correct_reviews), 0) AS correct_count,
 			COUNT(c.id) FILTER (WHERE c.is_deleted = false AND c.interval >= 21) AS mature_cards
 		FROM decks d
 		LEFT JOIN cards c ON c.deck_id = d.id
-		LEFT JOIN user_progress up ON up.user_id = $1 AND up.deck_id = d.id
+		LEFT JOIN review_card_totals up ON up.user_id = $1 AND up.card_id = c.id
 		WHERE d.user_id = $1
 		  AND d.is_deleted = false
-		GROUP BY d.id, d.title, up.total_reviews, up.correct_reviews
+		GROUP BY d.id, d.title
 		ORDER BY due_cards DESC, reviewed_count DESC, d.title ASC
 	`, userID, time.Now().UTC())
 	if err != nil {

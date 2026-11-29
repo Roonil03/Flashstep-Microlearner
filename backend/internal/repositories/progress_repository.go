@@ -117,6 +117,42 @@ func nullableTime(value sql.NullTime) any {
 }
 
 func (r *ProgressRepository) RecomputeDeckProgress(ctx context.Context, tx txRunner, userID, deckID string) error {
+	return r.recomputeDeckProgress(ctx, tx, userID, deckID, time.Now().UTC())
+}
+
+// RefreshDeckProgress coalesces concurrent reads and only visits historical days
+// after a history/move revision or UTC date change. Uploads never call it.
+func (r *ProgressRepository) RefreshDeckProgress(ctx context.Context, db *sql.DB, userID, deckID string, asOf time.Time) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, userID); err != nil {
+		return err
+	}
+	day := utcDay(asOf)
+	var fresh bool
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(s.computed_revision=s.revision AND s.computed_day=$3::date,false)
+		FROM decks d LEFT JOIN review_deck_state s ON s.deck_id=d.id
+		WHERE d.id=$2 AND d.user_id=$1 AND NOT d.is_deleted`, userID, deckID, day).Scan(&fresh)
+	if err != nil {
+		return err
+	}
+	if !fresh {
+		if err = r.recomputeDeckProgress(ctx, tx, userID, deckID, day); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO review_deck_state(deck_id,computed_revision,computed_day)
+			VALUES($1,0,$2) ON CONFLICT(deck_id) DO UPDATE
+			SET computed_revision=review_deck_state.revision,computed_day=EXCLUDED.computed_day`, deckID, day); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *ProgressRepository) recomputeDeckProgress(ctx context.Context, tx txRunner, userID, deckID string, asOf time.Time) error {
 	var total, correct int
 	var lastReviewDate sql.NullTime
 	err := tx.QueryRowContext(ctx, `
@@ -156,7 +192,7 @@ func (r *ProgressRepository) RecomputeDeckProgress(ctx context.Context, tx txRun
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	currentStreak, longestStreak := computeStreaks(days, time.Now().UTC())
+	currentStreak, longestStreak := computeStreaks(days, asOf)
 
 	if total == 0 {
 		_, err = tx.ExecContext(ctx, `DELETE FROM user_progress WHERE user_id = $1 AND deck_id = $2`, userID, deckID)

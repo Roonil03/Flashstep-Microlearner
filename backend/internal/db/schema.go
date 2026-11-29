@@ -17,7 +17,8 @@ func CheckSchema(ctx context.Context, conn *sql.DB) error {
  ('user_progress','deck_id'),('user_card_progress','card_id'),
  ('analytics_daily_stats','day'),('analytics_rollups','window_days'),
  ('review_card_totals','last_id'),('review_card_days','reviews_count'),
- ('review_day_totals','previous_count')
+ ('review_day_totals','previous_count'),('review_user_state','computed_revision'),
+ ('review_deck_state','computed_revision')
  ) required(table_name,column_name) WHERE NOT EXISTS(SELECT 1 FROM pg_attribute
  WHERE attrelid=to_regclass(required.table_name) AND attname=required.column_name
  AND attnum>0 AND NOT attisdropped) ORDER BY table_name,column_name`)
@@ -44,6 +45,14 @@ func CheckSchema(ctx context.Context, conn *sql.DB) error {
 	}
 	if !summariesEnabled {
 		missing = append(missing, "review_logs.trg_review_summaries")
+	}
+	var movesEnabled bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_trigger
+ WHERE tgrelid=to_regclass('cards') AND tgname='trg_cards_review_progress' AND tgenabled IN ('O','A'))`).Scan(&movesEnabled); err != nil {
+		return fmt.Errorf("cannot verify deck progress invalidation: %w", err)
+	}
+	if !movesEnabled {
+		missing = append(missing, "cards.trg_cards_review_progress")
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("database schema is not ready: %s; apply backend/migrations/*.sql in filename order before deploying (startup never runs migrations)", strings.Join(missing, ", "))

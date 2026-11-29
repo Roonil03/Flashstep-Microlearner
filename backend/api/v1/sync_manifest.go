@@ -92,7 +92,7 @@ func SyncManifest(c *gin.Context) {
 	response := gin.H{"decks": out, "next_cursor": next, "reconciliation_version": 1}
 	if cursor == uuid.Nil {
 		var reviewsFingerprint string
-		err = db.DB.QueryRowContext(c.Request.Context(), `SELECT md5(count(*)::text || ':' || COALESCE(max(created_at)::text, '')) FROM review_logs WHERE user_id=$1`, user).Scan(&reviewsFingerprint)
+		err = db.DB.QueryRowContext(c.Request.Context(), `SELECT md5(COALESCE((SELECT revision::text FROM review_user_state WHERE user_id=$1),'0'))`, user).Scan(&reviewsFingerprint)
 		if err != nil {
 			httperror.Internal(c, err)
 			return

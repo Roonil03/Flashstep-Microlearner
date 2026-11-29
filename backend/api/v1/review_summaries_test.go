@@ -6,12 +6,14 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
@@ -25,11 +27,13 @@ func ledgerExec(t *testing.T, pool *sql.DB, query string, args ...any) {
 
 func ledgerUpgrade(t *testing.T, pool *sql.DB) {
 	t.Helper()
-	script, err := os.ReadFile("../../migrations/02_review_summaries.sql")
-	if err != nil {
-		t.Fatal(err)
+	for _, file := range []string{"02_review_summaries.sql", "03_review_cache_revisions.sql"} {
+		script, err := os.ReadFile("../../migrations/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledgerExec(t, pool, string(script))
 	}
-	ledgerExec(t, pool, string(script))
 }
 
 func ledgerFixture(t *testing.T, pool *sql.DB) (uuid.UUID, uuid.UUID, uuid.UUID) {
@@ -169,6 +173,9 @@ func TestLedgerUploadNewDuplicateAndMovedHistory(t *testing.T) {
 		}
 		ledgerCheckSummaries(t, pool)
 		ledgerScalar(t, pool, `SELECT total_reviews FROM user_card_progress WHERE user_id=$1 AND card_id=$2`, 3002, user, card)
+		if _, err := repositories.NewAnalyticsRepository(pool).DeckPerformance(context.Background(), user.String(), deck.String()); err != nil {
+			t.Fatal(err)
+		}
 		ledgerScalar(t, pool, `SELECT current_streak FROM user_progress WHERE user_id=$1 AND deck_id=$2`, 5, user, deck)
 	}
 	otherDeck := uuid.New()
@@ -176,6 +183,11 @@ func TestLedgerUploadNewDuplicateAndMovedHistory(t *testing.T) {
 	payload := fmt.Sprintf(`{"cards":[{"id":%q,"deck_id":%q,"front":"edited","back":"back","interval":5,"version":2,"updated_at":%q}]}`, card, otherDeck, time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano))
 	if response := syncRequest(t, user, payload); response.Code != 200 {
 		t.Fatalf("move failed: %d %s", response.Code, response.Body)
+	}
+	for _, id := range []uuid.UUID{deck, otherDeck} {
+		if _, err := repositories.NewAnalyticsRepository(pool).DeckPerformance(context.Background(), user.String(), id.String()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ledgerScalar(t, pool, `SELECT count(*) FROM user_progress WHERE user_id=$1 AND deck_id=$2`, 0, user, deck)
 	ledgerScalar(t, pool, `SELECT total_reviews FROM user_progress WHERE user_id=$1 AND deck_id=$2`, 3002, user, otherDeck)
@@ -185,10 +197,22 @@ func TestLedgerUploadNewDuplicateAndMovedHistory(t *testing.T) {
 	// Updates, latest-row deletion, and card purges keep compact history exact.
 	ledgerExec(t, pool, `UPDATE review_logs SET rating='again',previous_interval=NULL,new_interval=NULL,reviewed_at=CURRENT_TIMESTAMP WHERE id=md5('3')::uuid`)
 	ledgerCheckSummaries(t, pool)
+	performance, err := repositories.NewAnalyticsRepository(pool).DeckPerformance(context.Background(), user.String(), otherDeck.String())
+	if err != nil || performance.TotalReviews != 3002 || performance.CorrectReviews != 3001 {
+		t.Fatalf("legacy edit left stale deck progress: %+v, %v", performance, err)
+	}
 	ledgerExec(t, pool, `DELETE FROM review_logs WHERE id=(SELECT last_id FROM review_card_totals WHERE user_id=$1 AND card_id=$2)`, user, card)
 	ledgerCheckSummaries(t, pool)
+	performance, err = repositories.NewAnalyticsRepository(pool).DeckPerformance(context.Background(), user.String(), otherDeck.String())
+	if err != nil || performance.TotalReviews != 3001 || performance.CorrectReviews != 3001 {
+		t.Fatalf("legacy deletion left stale deck progress: %+v, %v", performance, err)
+	}
 	ledgerExec(t, pool, `DELETE FROM cards WHERE id=$1`, card)
 	ledgerCheckSummaries(t, pool)
+	performance, err = repositories.NewAnalyticsRepository(pool).DeckPerformance(context.Background(), user.String(), otherDeck.String())
+	if err != nil || performance.TotalReviews != 0 || performance.CurrentStreak != 0 || performance.LongestStreak != 0 {
+		t.Fatalf("card purge left stale deck progress: %+v, %v", performance, err)
+	}
 	ledgerScalar(t, pool, `SELECT count(*) FROM review_day_totals WHERE user_id=$1`, 0, user)
 }
 
@@ -210,4 +234,130 @@ func TestLedgerConcurrentLegacyWriters(t *testing.T) {
 	ledgerCheckSummaries(t, pool)
 	ledgerScalar(t, pool, `SELECT total_reviews FROM review_card_totals WHERE user_id=$1 AND card_id=$2`, 20, user, card)
 	ledgerScalar(t, pool, `SELECT distinct_cards_reviewed FROM review_day_totals WHERE user_id=$1`, 1, user)
+}
+
+func TestLedgerManyDistinctDaysUploadAndCachedReads(t *testing.T) {
+	pool := syncTestDBMigrations(t, false)
+	previous := db.DB
+	db.DB = pool
+	t.Cleanup(func() { db.DB = previous })
+	user, deck, card := ledgerFixture(t, pool)
+	// Distinct, disconnected days exercise the dimension hidden by a large
+	// review count concentrated into only a few dates.
+	ledgerExec(t, pool, `INSERT INTO review_logs(id,user_id,card_id,rating,reviewed_at)
+	 SELECT md5(n::text)::uuid,$1,$2,'good',CURRENT_DATE-n*2
+	 FROM generate_series(1,30000) n`, user, card)
+	ledgerUpgrade(t, pool)
+	analytics := repositories.NewAnalyticsRepository(pool)
+	before, err := analytics.DeckPerformance(context.Background(), user.String(), deck.String())
+	if err != nil || before.TotalReviews != 30000 || before.CurrentStreak != 0 || before.LongestStreak != 1 {
+		t.Fatalf("initial performance: %+v, %v", before, err)
+	}
+	var version int
+	if err := pool.QueryRow(`SELECT version FROM user_progress WHERE user_id=$1 AND deck_id=$2`, user, deck).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	role := "ledger_bounded_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	ledgerExec(t, pool, "CREATE ROLE "+pq.QuoteIdentifier(role))
+	t.Cleanup(func() {
+		pool.Exec("DROP OWNED BY " + pq.QuoteIdentifier(role))
+		pool.Exec("DROP ROLE " + pq.QuoteIdentifier(role))
+	})
+	var schema string
+	if err := pool.QueryRow(`SELECT current_schema()`).Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	ledgerExec(t, pool, "GRANT USAGE ON SCHEMA "+pq.QuoteIdentifier(schema)+" TO "+pq.QuoteIdentifier(role))
+	ledgerExec(t, pool, "GRANT ALL ON ALL TABLES IN SCHEMA "+pq.QuoteIdentifier(schema)+" TO "+pq.QuoteIdentifier(role))
+	// Allow only the trigger's point-key maintenance to access historical
+	// days in this disposable schema. The caller has no SELECT privilege:
+	// the former upload-time DISTINCT day rebuild fails this permission.
+	ledgerExec(t, pool, `ALTER FUNCTION apply_review_summary_delta(review_logs,integer) SECURITY DEFINER`)
+	ledgerExec(t, pool, "REVOKE SELECT ON review_card_days FROM "+pq.QuoteIdentifier(role))
+	pool.SetMaxOpenConns(1)
+	ledgerExec(t, pool, "SET ROLE "+pq.QuoteIdentifier(role))
+	t.Cleanup(func() { pool.Exec("RESET ROLE") })
+	logID := uuid.New()
+	payload := fmt.Sprintf(`{"review_logs":[{"id":%q,"card_id":%q,"rating":"easy","reviewed_at":%q}]}`,
+		logID, card, time.Now().UTC().Format(time.RFC3339Nano))
+	if response := syncRequest(t, user, payload); response.Code != 200 {
+		t.Fatalf("upload read lifetime days: %d %s", response.Code, response.Body)
+	}
+	ledgerScalar(t, pool, `SELECT version FROM user_progress WHERE user_id=$1 AND deck_id=$2`, version, user, deck)
+	ledgerScalar(t, pool, `SELECT count(*) FROM review_deck_state WHERE deck_id=$1 AND revision<>computed_revision`, 1, deck)
+	ledgerScalar(t, pool, `SELECT total_reviews FROM user_card_progress WHERE user_id=$1 AND card_id=$2`, 30001, user, card)
+	if response := syncRequest(t, user, payload); response.Code != 200 {
+		t.Fatalf("duplicate upload failed: %d %s", response.Code, response.Body)
+	}
+	metadata := fmt.Sprintf(`{"cards":[{"id":%q,"deck_id":%q,"front":"edited","back":"back","interval":5,"version":2,"updated_at":%q}]}`,
+		card, deck, time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano))
+	if response := syncRequest(t, user, metadata); response.Code != 200 {
+		t.Fatalf("metadata upload read lifetime days: %d %s", response.Code, response.Body)
+	}
+	ledgerScalar(t, pool, `SELECT revision FROM review_deck_state WHERE deck_id=$1`, 1, deck)
+	ledgerScalar(t, pool, `SELECT revision FROM review_user_state WHERE user_id=$1`, 1, user)
+	ledgerExec(t, pool, "RESET ROLE")
+	performance, err := analytics.DeckPerformance(context.Background(), user.String(), deck.String())
+	if err != nil || performance.TotalReviews != 30001 || performance.CurrentStreak != 1 || performance.LongestStreak != 1 {
+		t.Fatalf("fresh performance after upload: %+v, %v", performance, err)
+	}
+	// Date changes invalidate current streaks even with no history mutation.
+	progress := repositories.NewProgressRepository()
+	if err := progress.RefreshDeckProgress(context.Background(), pool, user.String(), deck.String(), time.Now().UTC().AddDate(0, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	ledgerScalar(t, pool, `SELECT current_streak FROM user_progress WHERE user_id=$1 AND deck_id=$2`, 0, user, deck)
+	if _, err := analytics.DeckPerformance(context.Background(), user.String(), deck.String()); err != nil {
+		t.Fatal(err)
+	}
+	checkDashboard := func() {
+		t.Helper()
+		dashboard, err := analytics.Dashboard(context.Background(), user.String(), 30)
+		if err != nil || dashboard.CurrentStreak != 1 || len(dashboard.DeckInsights) != 1 || dashboard.DeckInsights[0].ReviewedCount != 30001 {
+			t.Fatalf("fresh dashboard: %+v, %v", dashboard, err)
+		}
+	}
+	checkDashboard()
+	ledgerExec(t, pool, `UPDATE review_user_state SET computed_day=CURRENT_DATE-1,current_streak=999 WHERE user_id=$1`, user)
+	checkDashboard()
+	// Concurrent dirty readers perform one full deck refresh. Later readers
+	// observe the completed revision under the shared account lock.
+	if err := pool.QueryRow(`SELECT version FROM user_progress WHERE user_id=$1 AND deck_id=$2`, user, deck).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	ledgerExec(t, pool, `UPDATE review_deck_state SET computed_revision=-1 WHERE deck_id=$1`, deck)
+	pool.SetMaxOpenConns(10)
+	var readers sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			if _, err := analytics.DeckPerformance(context.Background(), user.String(), deck.String()); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	readers.Wait()
+	ledgerScalar(t, pool, `SELECT version FROM user_progress WHERE user_id=$1 AND deck_id=$2`, version+1, user, deck)
+	pool.SetMaxOpenConns(1)
+	// A warmed deck cache must serve repeated reads without any historical
+	// day-table privilege. The manifest must not read raw history either.
+	ledgerExec(t, pool, "REVOKE ALL ON review_card_days,review_logs FROM "+pq.QuoteIdentifier(role))
+	ledgerExec(t, pool, "SET ROLE "+pq.QuoteIdentifier(role))
+	for i := 0; i < 2; i++ {
+		if _, err := analytics.DeckPerformance(context.Background(), user.String(), deck.String()); err != nil {
+			t.Fatalf("cached deck read touched lifetime days: %v", err)
+		}
+		checkDashboard()
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("GET", "/sync/manifest", nil)
+		c.Set("user_id", user.String())
+		SyncManifest(c)
+		if w.Code != 200 {
+			t.Fatalf("manifest touched raw history: %d %s", w.Code, w.Body)
+		}
+	}
+	ledgerExec(t, pool, "RESET ROLE")
+	ledgerCheckSummaries(t, pool)
 }

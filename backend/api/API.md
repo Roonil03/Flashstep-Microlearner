@@ -22,7 +22,8 @@ using the existing PostgreSQL schema. No migration from v1.2.0 is required.
 [Upgrade instructions](../../INSTALL.md)
 
 The review-summary backend requires the explicit
-`backend/migrations/02_review_summaries.sql` upgrade before deployment. Existing
+`backend/migrations/02_review_summaries.sql` and then
+`backend/migrations/03_review_cache_revisions.sql` upgrades before deployment. Existing
 history is retained and reconciled; API response formats and review upload
 semantics are unchanged. Database triggers keep older writers compatible during
 the rollout. See the upgrade instructions for ordering and maintenance planning.
