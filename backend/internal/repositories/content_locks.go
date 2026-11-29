@@ -3,22 +3,41 @@ package repositories
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/lib/pq"
 )
 
 // LockContentIDs serializes competing content UUID claims.
-// Take the account lock first, sorted claim stripes second, deck row locks last.
-// A fixed 64-stripe namespace bounds shared lock memory even for large uploads.
+// Take the account lock first, sorted content claims second, deck row locks last.
+// Claim-specific keys keep unrelated content from sharing a lock.
 func LockContentIDs(ctx context.Context, tx *sql.Tx, ids []string) error {
-	return lockContentClaims(ctx, tx, `SELECT unnest($1::text[]) AS id`, pq.Array(ids))
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(claim)
+        FROM (SELECT DISTINCT hashtextextended(id,130001) AS claim
+              FROM unnest($1::text[]) ids(id) ORDER BY claim) claims`, pq.Array(ids))
+	return err
 }
 
-// claimsSQL is supplied only by the static query above. Sorting in SQL
-// also avoids materializing every deletion ID in application memory.
-func lockContentClaims(ctx context.Context, tx *sql.Tx, claimsSQL string, args ...any) error {
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(130001,stripe)
-        FROM (SELECT DISTINCT ((hashtextextended(id,1)%64+64)%64)::integer AS stripe
-              FROM (`+claimsSQL+`) ids ORDER BY stripe) claims`, args...)
-	return err
+var ErrContentBusy = errors.New("content is busy")
+
+// TryLockContentIDs never waits for another transaction's content claims.
+// On failure the caller must roll back to release any claims already acquired.
+func TryLockContentIDs(ctx context.Context, tx *sql.Tx, ids []string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT pg_try_advisory_xact_lock(claim)
+        FROM (SELECT DISTINCT hashtextextended(id,130001) AS claim
+              FROM unnest($1::text[]) ids(id) ORDER BY claim) claims`, pq.Array(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var locked bool
+		if err := rows.Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
+			return ErrContentBusy
+		}
+	}
+	return rows.Err()
 }

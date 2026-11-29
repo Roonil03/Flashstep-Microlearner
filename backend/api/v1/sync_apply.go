@@ -63,7 +63,7 @@ func writeSyncRows(ctx context.Context, tx *sql.Tx, prefix, suffix string, rows 
 }
 
 func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []syncDeck, cards []syncCard, logs []syncReviewLog, result *syncReconciliation) error {
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, user.String()); err != nil {
+	if err := lockSyncUpload(ctx, tx, user); err != nil {
 		return err
 	}
 	claims := []string{}
@@ -74,9 +74,9 @@ func applySyncChanges(ctx context.Context, tx *sql.Tx, user uuid.UUID, decks []s
 		claims = append(claims, "card:"+c.ID.String(), "deck:"+c.DeckID.String())
 	}
 	for _, l := range logs {
-		claims = append(claims, "card:"+l.CardID.String())
+		claims = append(claims, "card:"+l.CardID.String(), "review_log:"+l.ID.String())
 	}
-	if err := repositories.LockContentIDs(ctx, tx, claims); err != nil {
+	if err := repositories.TryLockContentIDs(ctx, tx, claims); err != nil {
 		return err
 	}
 	deckIDs, cardIDs, logIDs := []string{}, []string{}, []string{}
