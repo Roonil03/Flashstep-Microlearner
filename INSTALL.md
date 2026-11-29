@@ -12,6 +12,24 @@ Android phone targets additionally need:
 - `adb`
 - USB debugging enabled on the phone
 
+Local run targets also need a ready device and its platform toolchain. Run
+`flutter doctor -v` and `flutter devices` before starting the app:
+
+- Windows and macOS default to an already running Android emulator. Set up the
+  Android SDK, accept its licenses, and start an emulator in Android Studio.
+  There is no tracked Windows desktop runner in this checkout.
+- Linux defaults to its tracked desktop runner. Install the
+  [Flutter Linux toolchain](https://docs.flutter.dev/platform-integration/linux/setup)
+  (`clang`, CMake, Ninja, pkg-config, GTK 3 and C++ development libraries), plus
+  `libsecret-1-dev` and `libjsoncpp-dev` for the pinned
+  [secure-storage plugin](https://pub.dev/packages/flutter_secure_storage/versions/9.2.4).
+  A graphical session with D-Bus and an unlocked Secret Service keyring is also
+  needed; WSL additionally needs working Linux GUI support.
+- The tracked macOS desktop runner additionally needs the
+  [Xcode/CocoaPods toolchain](https://docs.flutter.dev/platform-integration/macos/setup)
+  and the secure-storage plugin's Keychain Sharing capability. The checked-in
+  entitlements do not enable that capability, so the default uses Android.
+
 ### Windows note
 Native Windows builds use the Bash shell bundled with Git for Windows. Alternatively, run GNU Make and Bash inside WSL.
 
@@ -134,16 +152,16 @@ Start the backend stack:
 make backend-up
 ```
 
-Then run Flutter on your desktop (Windows on native Windows, macOS on macOS,
-or Linux in Linux/WSL):
+Then run Flutter on the default local device:
 
 ```bash
 make frontend-run
 ```
 
-This selects the desktop device and explicitly uses
-`http://localhost:8080/api/v1`. `make run-local` combines both steps. A local run
-does not use the app's hosted API default.
+On Linux this selects the Linux desktop and uses
+`http://localhost:8080/api/v1`. On Windows and macOS it selects an already running
+Android emulator and uses `http://10.0.2.2:8080/api/v1`. `make run-local` combines
+both steps. Local run targets always pass an explicit API URL.
 
 For an already running Android emulator, use its host-machine loopback alias:
 
@@ -162,6 +180,12 @@ Set `API_BASE_URL` explicitly to use another backend with any run target:
 make frontend-run API_BASE_URL=http://localhost:9090/api/v1
 make frontend-run-emulator API_BASE_URL=http://10.0.2.2:9090/api/v1
 ```
+
+The first example is for Linux desktop. On Windows/macOS, use the emulator
+address in the second example. After separately configuring the macOS desktop
+prerequisites above, select it explicitly with
+`make frontend-run FLUTTER_DEVICE=macos API_BASE_URL=http://localhost:8080/api/v1`.
+When overriding the device, also choose the API address reachable from it.
 
 ### Run the Go API on your host machine
 

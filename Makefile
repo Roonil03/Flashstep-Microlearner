@@ -28,10 +28,11 @@ SHELL := /bin/bash
 endif
 .SHELLFLAGS := -eu -o pipefail -c
 MAKE_HINT := On Windows, install Git for Windows or run make inside WSL.
-# Local runs select a device explicitly so desktop localhost is never sent to an
-# Android emulator. API_BASE_URL overrides apply to runs and APK builds alike.
-FLUTTER_DEVICE ?= $(DETECTED_OS)
-LOCAL_API_BASE_URL := http://localhost:8080/api/v1
+# Windows has no tracked desktop runner; macOS desktop needs Keychain setup.
+# Use the tracked Android runner there, and the tracked Linux runner on Linux.
+# Keep the default API address paired with that device; overrides remain explicit.
+FLUTTER_DEVICE ?= $(if $(filter linux,$(DETECTED_OS)),linux,emulator)
+LOCAL_API_BASE_URL := $(if $(filter linux,$(DETECTED_OS)),http://localhost:8080/api/v1,http://10.0.2.2:8080/api/v1)
 API_DEFINE = $(if $(strip $(API_BASE_URL)),--dart-define='API_BASE_URL=$(API_BASE_URL)')
 LOCAL_API_DEFINE = --dart-define='API_BASE_URL=$(if $(strip $(API_BASE_URL)),$(API_BASE_URL),$(LOCAL_API_BASE_URL))'
 
@@ -60,7 +61,7 @@ help:
 	@echo "Frontend"
 	@echo "  make frontend-deps          flutter pub get"
 	@echo "  make frontend-codegen       drift/build_runner code generation"
-	@echo "  make frontend-run           Run Flutter desktop against the local backend"
+	@echo "  make frontend-run           Run Flutter against the local backend"
 	@echo "  make frontend-run-emulator  Run an Android emulator against the local backend"
 	@echo "  make phone-dev              Run app on an Android phone against local backend"
 	@echo "  make apk-debug              Build a debug APK"
@@ -70,13 +71,14 @@ help:
 	@echo "  make apk-install-release    Install universal release APK on a connected Android device"
 	@echo ""
 	@echo "Common flows"
-	@echo "  make run-local              Start backend stack, then run Flutter desktop locally"
+	@echo "  make run-local              Start backend stack, then run Flutter locally"
 	@echo "  make phone-install-dev      Start backend stack, adb reverse, then flutter run"
 	@echo ""
 	@echo "Important"
 	@echo "  Release APKs only behave like a normal user app if the frontend points to a reachable backend URL."
 	@echo "  Set API_BASE_URL=https://your-backend.example/api/v1 to override a run or APK build."
 	@echo "  Use FLUTTER_DEVICE=<id> to select a specific emulator or USB phone."
+	@echo "  Default device: Linux desktop on Linux; Android emulator on Windows/macOS."
 
 
 doctor:
@@ -228,7 +230,7 @@ apk-install-release: apk-release
 
 bootstrap-dev: doctor backend-env-defaults deps backend-up backend-migrate frontend-codegen
 	@echo "Development bootstrap complete."
-	@echo "For desktop dev: make frontend-run"
+	@echo "For local dev (Linux desktop or Windows/macOS emulator): make frontend-run"
 	@echo "For Android emulator dev: make frontend-run-emulator"
 	@echo "For a connected Android phone against local backend: make phone-dev"
 
