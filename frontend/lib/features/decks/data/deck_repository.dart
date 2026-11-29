@@ -1050,7 +1050,10 @@ class DeckRepository {
   Future<List<PublicDeckSummary>> fetchPublicDecks([String? query]) async =>
       (await fetchPublicDeckPage(query: query)).decks;
 
-  Future<PublicDeckPage> fetchPublicDeckPage({String? query, String? cursor}) async {
+  Future<PublicDeckPage> fetchPublicDeckPage({
+    String? query,
+    String? cursor,
+  }) async {
     final token = await _storage.readToken();
     if (token == null || token.isEmpty) {
       throw StateError('You must be signed in to browse public decks.');
@@ -1075,10 +1078,14 @@ class DeckRepository {
     final decoded = jsonDecode(response.body);
     // Older servers still return the legacy array shape.
     final records = decoded is List ? decoded : (decoded as Map)['decks'];
-    if (records is! List) throw const FormatException('Invalid public deck page');
+    if (records is! List) {
+      throw const FormatException('Invalid public deck page');
+    }
     return PublicDeckPage(
-      records.whereType<Map<String, dynamic>>()
-          .map(PublicDeckSummary.fromJson).toList(growable: false),
+      records
+          .whereType<Map<String, dynamic>>()
+          .map(PublicDeckSummary.fromJson)
+          .toList(growable: false),
       decoded is Map ? decoded['next_cursor'] as String? : null,
     );
   }

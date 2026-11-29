@@ -45,6 +45,35 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
+    'paged public browsing keeps its configured origin and cursor',
+    () async {
+      final database = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(database.close);
+      final api = RecordingApiClient();
+      final repository = DeckRepository(
+        database: database,
+        storage: TestSessionStorage(),
+        apiClient: api,
+      );
+      await expectLater(
+        repository.fetchPublicDeckPage(
+          query: '  shared & public ',
+          cursor: 'a+b/=',
+        ),
+        throwsA(isA<ApiRequestException>()),
+      );
+      expect(api.requests.single.origin, 'https://configured.example');
+      expect(api.requests.single.path, '/api/v1/decks/public');
+      expect(api.requests.single.queryParameters, {
+        'paged': 'true',
+        'limit': '25',
+        'search': 'shared & public',
+        'cursor': 'a+b/=',
+      });
+    },
+  );
+
+  test(
     'auth, public decks, analytics and sync use the configured provider',
     () async {
       final database = AppDatabase.forTesting(NativeDatabase.memory());
