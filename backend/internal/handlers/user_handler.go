@@ -3,20 +3,24 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"backend/internal/httperror"
 	"backend/internal/httpinput"
 	"backend/internal/services"
+	"backend/pkg/utils"
 
 	"github.com/gin-gonic/gin"
 )
 
 type UserHandler struct {
-	service *services.UserService
+	service   *services.UserService
+	jwtSecret string
+	jwtTTL    time.Duration
 }
 
-func NewUserHandler(service *services.UserService) *UserHandler {
-	return &UserHandler{service: service}
+func NewUserHandler(service *services.UserService, jwtSecret string, jwtTTL time.Duration) *UserHandler {
+	return &UserHandler{service: service, jwtSecret: jwtSecret, jwtTTL: jwtTTL}
 }
 
 type ChangePasswordRequest struct {
@@ -35,7 +39,7 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "password must be between 8 and 72 bytes"})
 		return
 	}
-	err := h.service.ChangePassword(userID, req.OldPassword, req.NewPassword)
+	passwordHash, err := h.service.ChangePassword(userID, req.OldPassword, req.NewPassword)
 	if err != nil {
 		if errors.Is(err, services.ErrInvalidOldPassword) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid old password"})
@@ -44,7 +48,12 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 		}
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "password updated"})
+	token, err := utils.GenerateJWT(h.jwtSecret, userID, c.GetString("email"), passwordHash, h.jwtTTL)
+	if err != nil {
+		httperror.Internal(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "password updated", "token": token})
 }
 
 func (h *UserHandler) DeleteAccount(c *gin.Context) {

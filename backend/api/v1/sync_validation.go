@@ -74,8 +74,10 @@ func validateSyncRecord(raw map[string]any, entity string) error {
 			}
 		}
 	}
-	// PostgreSQL VARCHAR counts Unicode characters. TEXT content has historically
-	// been unrestricted; the HTTP body limit bounds it without rejecting edits.
+	// Field byte limits depend on the owned stored revision. applySyncChanges
+	// checks them after locking and ordering operations, so legacy text can be
+	// retained/reduced and stale retries remain harmless.
+	// PostgreSQL VARCHAR counts Unicode characters.
 	if utf8.RuneCountInString(asString(raw["title"])) > 255 {
 		return bad
 	}

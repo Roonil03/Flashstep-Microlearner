@@ -7,6 +7,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../model/csv_import_models.dart';
+import '../model/content_text_limits.dart';
 
 final csvImportServiceProvider = Provider<CsvImportService>((ref) {
   return const CsvImportService();
@@ -44,12 +45,24 @@ class CsvImportService {
     final fileName = file.name.trim();
 
     if (!_looksLikeCsv(file)) {
-      throw const CsvImportException(
-        'Please select a valid .csv file.',
-      );
+      throw const CsvImportException('Please select a valid .csv file.');
     }
 
     final bytes = await _readBytes(file);
+    return validateCsvBytes(
+      bytes,
+      fileName: fileName,
+      existingCardCount: existingCardCount,
+      maxCardsAllowed: maxCardsAllowed,
+    );
+  }
+
+  CsvImportPreview validateCsvBytes(
+    Uint8List bytes, {
+    required String fileName,
+    required int existingCardCount,
+    required int maxCardsAllowed,
+  }) {
     if (bytes.isEmpty) {
       throw const CsvImportException('The selected CSV file is empty.');
     }
@@ -107,12 +120,16 @@ class CsvImportService {
         );
       }
 
+      final frontError = ContentTextLimits.cardError(front, 'Front');
+      final backError = ContentTextLimits.cardError(back, 'Back');
+      if (frontError != null || backError != null) {
+        throw CsvImportException(
+          'Row $csvRowNumber: ${frontError ?? backError}',
+        );
+      }
+
       cards.add(
-        CsvCardDraft(
-          front: front,
-          back: back,
-          sourceRow: csvRowNumber,
-        ),
+        CsvCardDraft(front: front, back: back, sourceRow: csvRowNumber),
       );
     }
 
@@ -163,9 +180,7 @@ class CsvImportService {
 
     final path = file.path;
     if (path == null || path.isEmpty) {
-      throw const CsvImportException(
-        'Could not read the selected file.',
-      );
+      throw const CsvImportException('Could not read the selected file.');
     }
 
     return File(path).readAsBytes();

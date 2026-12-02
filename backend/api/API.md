@@ -21,6 +21,13 @@ The v1.3.0 backend adds activity-triggered account maintenance and public bug re
 using the existing PostgreSQL schema. No migration from v1.2.0 is required.
 [Upgrade instructions](../../INSTALL.md)
 
+The review-summary backend requires the explicit
+`backend/migrations/02_review_summaries.sql` and then
+`backend/migrations/03_review_cache_revisions.sql` upgrades before deployment. Existing
+history is retained and reconciled; API response formats and review upload
+semantics are unchanged. Database triggers keep older writers compatible during
+the rollout. See the upgrade instructions for ordering and maintenance planning.
+
 ### Health Check
 
 `GET /health` is outside `/api/v1` and does not require authentication.
@@ -164,13 +171,21 @@ Request body:
 Response `200 OK`:
 ```json
 {
-  "message": "password updated"
+  "message": "password updated",
+  "token": "replacement_jwt_token"
 }
 ```
 
+Save the replacement token to keep the current session connected. Previously
+issued tokens require sign-in again and receive `401` with
+`code: "session_revoked"`. Clients should retain saved local changes while
+requesting sign-in to the same account. Tokens issued before credential stamps
+were introduced also require one sign-in after upgrading the server. No database
+migration is required.
+
 Errors:
-- `400 Bad Request`: invalid request payload
-- `401 Unauthorized`: old password incorrect or token missing/invalid
+- `400 Bad Request`: invalid request payload or incorrect old password
+- `401 Unauthorized`: token missing, invalid, or revoked
 
 ### Delete Account
 `DELETE /auth/delete-account`
@@ -981,4 +996,11 @@ The maximum request size is 48 KiB. Reproduction steps are optional. A `202`
 response includes a `report_id` and a `message` confirming that GitHub accepted
 the posting request. An identical accepted submission returns the existing ID.
 Invalid fields or missing consent return `400`, a submission limit returns `429`,
-and unavailable delivery returns `503`. [Delivery setup](../../INSTALL.md#public-bug-reporting)
+and unavailable delivery returns `503`. A `503` response with `"code": "bot_unavailable"`
+means the backend lacks its dispatch credential or GitHub explicitly rejected its access,
+with no earlier uncertain or accepted attempt known for that report ID in this process.
+The app can then offer manual filing and prompt the user to check existing Issues first.
+For other `503` responses or a timeout, wait one minute and retry the same report.
+Delivery history expires after 30 days or when the server process restarts. The workflow
+checks existing bot posts for its report ID. Manual posts have no such marker.
+[Delivery setup](../../INSTALL.md#public-bug-reporting)

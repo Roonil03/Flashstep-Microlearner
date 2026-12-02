@@ -4,6 +4,8 @@ import (
 	"backend/internal/db"
 	"backend/internal/httperror"
 	"backend/internal/httpinput"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -51,6 +53,25 @@ func UpdateDeck(c *gin.Context) {
 		httperror.Internal(c, err)
 		return
 	}
+	before, err := readContentUsage(ctx, tx, userID)
+	if err != nil {
+		contentFailure(c, err)
+		return
+	}
+
+	var previousDescriptionBytes int
+	if err = tx.QueryRowContext(ctx, `SELECT octet_length(COALESCE(description,'')) FROM decks WHERE id=$1 AND user_id=$2 AND version=$3 AND NOT is_deleted FOR UPDATE`, id, userID, req.Version).Scan(&previousDescriptionBytes); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusConflict, gin.H{"error": "version conflict or deck not found"})
+		} else {
+			httperror.Internal(c, err)
+		}
+		return
+	}
+	if !fieldBytesAllow(previousDescriptionBytes, len(req.Description), maxDescriptionBytes) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "content text exceeds the field limit"})
+		return
+	}
 
 	query := `
 		UPDATE decks
@@ -73,6 +94,10 @@ func UpdateDeck(c *gin.Context) {
 	rows, _ := res.RowsAffected()
 	if rows == 0 {
 		c.JSON(http.StatusConflict, gin.H{"error": "version conflict or deck not found"})
+		return
+	}
+	if err = checkContentUsage(ctx, tx, userID, before); err != nil {
+		contentFailure(c, err)
 		return
 	}
 	if err = tx.Commit(); err != nil {

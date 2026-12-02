@@ -4,6 +4,7 @@ import (
 	"backend/internal/db"
 	"backend/internal/httperror"
 	"backend/internal/httpinput"
+	"context"
 	"errors"
 	"net/http"
 	"sort"
@@ -344,6 +345,11 @@ func SyncUpload(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid user id in auth context"})
 		return
 	}
+	if !syncUploads.acquire(userID) {
+		syncUploadUnavailable(c)
+		return
+	}
+	defer syncUploads.release(userID)
 
 	var payload SyncUploadPayload
 	if err := httpinput.BindJSON(c, &payload); err != nil {
@@ -443,24 +449,29 @@ func SyncUpload(c *gin.Context) {
 		return reviewLogs[i].ID.String() < reviewLogs[j].ID.String()
 	})
 
-	ctx := c.Request.Context()
-	tx, err := db.DB.BeginTx(ctx, nil)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), syncUploadTimeout)
+	defer cancel()
+	connectionCtx, cancelConnection := context.WithTimeout(ctx, syncConnectionTimeout)
+	conn, err := db.DB.Conn(connectionCtx)
+	cancelConnection()
 	if err != nil {
-		httperror.Internal(c, err)
+		respondSyncUploadError(c, ctx, err)
+		return
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		respondSyncUploadError(c, ctx, err)
 		return
 	}
 	defer tx.Rollback()
 	result := syncReconciliation{Version: payload.ReconciliationVersion, MissingDeckIDs: []string{}, MissingCardIDs: []string{}, MissingReviewLogIDs: []string{}}
 	if err := applySyncChanges(ctx, tx, userID, decks, cards, reviewLogs, &result); err != nil {
-		if syncErrorStatus(err) == 400 {
-			c.JSON(400, gin.H{"error": err.Error()})
-		} else {
-			httperror.Internal(c, err)
-		}
+		respondSyncUploadError(c, ctx, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		httperror.Internal(c, err)
+		respondSyncUploadError(c, ctx, err)
 		return
 	}
 

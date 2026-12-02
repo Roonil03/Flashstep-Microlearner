@@ -4,6 +4,8 @@ import (
 	"backend/internal/db"
 	"backend/internal/httperror"
 	"backend/internal/httpinput"
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -51,6 +53,27 @@ func UpdateCard(c *gin.Context) {
 		httperror.Internal(c, err)
 		return
 	}
+	before, err := readContentUsage(ctx, tx, userID)
+	if err != nil {
+		contentFailure(c, err)
+		return
+	}
+
+	var previousFrontBytes, previousBackBytes int
+	// The account lock serializes owned mutations through the guarded UPDATE.
+	// Avoid joined row locks here: public copies lock the deck before its cards.
+	if err = tx.QueryRowContext(ctx, `SELECT octet_length(c.front),octet_length(c.back) FROM cards c JOIN decks d ON d.id=c.deck_id WHERE c.id=$1 AND d.user_id=$2 AND c.version=$3 AND NOT c.is_deleted AND NOT d.is_deleted`, id, userID, req.Version).Scan(&previousFrontBytes, &previousBackBytes); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusConflict, gin.H{"error": "version conflict or card not found"})
+		} else {
+			httperror.Internal(c, err)
+		}
+		return
+	}
+	if !fieldBytesAllow(previousFrontBytes, len(req.Front), maxCardTextBytes) || !fieldBytesAllow(previousBackBytes, len(req.Back), maxCardTextBytes) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "content text exceeds the field limit"})
+		return
+	}
 
 	query := `
 		UPDATE cards
@@ -77,6 +100,10 @@ func UpdateCard(c *gin.Context) {
 	rows, _ := res.RowsAffected()
 	if rows == 0 {
 		c.JSON(http.StatusConflict, gin.H{"error": "version conflict or card not found"})
+		return
+	}
+	if err = checkContentUsage(ctx, tx, userID, before); err != nil {
+		contentFailure(c, err)
 		return
 	}
 	if err = tx.Commit(); err != nil {

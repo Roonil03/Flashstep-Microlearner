@@ -50,11 +50,11 @@ func main() {
 	analyticsService := services.NewAnalyticsService(analyticsRepo)
 	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
 	userService := services.NewUserService(userRepo)
-	userHandler := handlers.NewUserHandler(userService)
+	userHandler := handlers.NewUserHandler(userService, cfg.JWTSecret, time.Duration(cfg.JWTExpiryMinute)*time.Minute)
 	reportHandler := handlers.NewBugReportHandler(conn, cfg.JWTSecret)
 	// router := gin.Default()
 	router := gin.New()
-	router.Use(middleware.Recovery(), middleware.RequestLimits())
+	router.Use(middleware.Recovery(), middleware.SecurityHeaders)
 	router.HandleMethodNotAllowed = true
 	router.NoRoute(func(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "The requested endpoint could not be found."})
@@ -62,7 +62,7 @@ func main() {
 	router.NoMethod(func(c *gin.Context) {
 		c.JSON(http.StatusMethodNotAllowed, gin.H{"error": "This endpoint does not support that request method."})
 	})
-	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+	if err := middleware.ConfigureClientIP(router, cfg.TrustedProxies); err != nil {
 		log.Fatal(err)
 	}
 	router.GET("/health", func(c *gin.Context) {
@@ -76,15 +76,17 @@ func main() {
 	})
 	api := router.Group("/api/v1")
 	api.Use(middleware.RateLimit(apiRequestsPerMinute, time.Minute), middleware.TrackMaintenanceActivity(accountCleanup))
+	receiveBody := middleware.ReceiveRequestBody()
+	limitWork := middleware.ConcurrencyLimit(64)
 	{
 		authLimit := middleware.RateLimitWithBurst(authRequestsPerMinute, time.Minute, authRequestBurst)
-		api.POST("/auth/register", authLimit, authHandler.Register)
-		api.POST("/auth/login", authLimit, authHandler.Login)
-		protected := api.Group("")
-		protected.Use(middleware.Auth(cfg.JWTSecret))
-		protected.Use(middleware.RateLimit(accountRequestsPerMinute, time.Minute))
-		protected.Use(middleware.AccountConcurrencyLimit(accountConcurrentRequests))
-		protected.Use(middleware.RequireActiveUser(conn))
+		publicAuth := api.Group("/auth", authLimit, receiveBody, limitWork, middleware.RequestWorkTimeout)
+		publicAuth.POST("/register", authHandler.Register)
+		publicAuth.POST("/login", authHandler.Login)
+		protected := api.Group("", middleware.Auth(cfg.JWTSecret),
+			middleware.RateLimit(accountRequestsPerMinute, time.Minute),
+			middleware.AccountConcurrencyLimit(accountConcurrentRequests),
+			receiveBody, limitWork, middleware.RequestWorkTimeout, middleware.RequireActiveUser(conn, cfg.JWTSecret))
 		protected.GET("/me", authHandler.Me)
 		protected.POST("/bug-reports", reportHandler.Create)
 		{
@@ -100,8 +102,8 @@ func main() {
 			protected.PUT("/cards/:id", v1.UpdateCard)
 			protected.DELETE("/cards/:id", v1.DeleteCard)
 
-			protected.POST("/sync/upload", v1.SyncUpload)
 			protected.GET("/sync/download", v1.SyncDownload)
+			protected.POST("/sync/upload", v1.SyncUpload)
 			protected.GET("/sync/manifest", v1.SyncManifest)
 			protected.GET("/sync/reviews", v1.SyncReviews)
 			protected.GET("/sync/purged", v1.SyncPurged)
