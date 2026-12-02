@@ -51,7 +51,6 @@ Screenshots from the Android app with sample study decks. Select an image to vie
 
 - [Installation Guide](INSTALL.md)
 - [Release Notes 1.4.2](./docs/release-1.4.2.md)
-- [Release Notes 1.4.0](./docs/release-1.4.0.md)
 - [Backend API Reference](./backend/api/API.md)
 - [Architecture and Design Docs](docs/)
 
