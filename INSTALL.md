@@ -97,6 +97,79 @@ If rolling back the backend, leave these additive tables, index, and triggers
 in place; old writers remain compatible. No frontend update is needed for this
 database change.
 
+### Recover a Render Free service with an existing Neon database
+
+If startup reports missing `review_card_totals`, `review_user_state`, or the
+review maintenance triggers, the existing database has not finished migrations
+02/03. The server intentionally stops without changing the schema. Render Free
+does not need a shell or paid pre-deploy command for this recovery: run the
+operator command below from your own computer. No JWT secret is required.
+
+1. Take a Neon backup/branch and test the upgrade there first. Schedule a
+   maintenance window: 02 locks review writes, reconciles existing history, and
+   rebuilds derived progress and daily totals. Keep the existing Render database
+   and JWT settings. Use the database owner role and Neon **direct** connection
+   endpoint (disable connection pooling in Neon's connection dialog).
+2. Install PostgreSQL `psql` 15 or newer and check out the backend version you
+   intend to deploy. From the repository root, set connection fields for this
+   terminal session. Copy the host, database, and role from the intended Neon
+   project/branch; do not paste a connection URI into a command or `PGDATABASE`.
+
+   PowerShell:
+
+   ```powershell
+   $env:PGHOST = 'ep-example.region.aws.neon.tech'
+   $env:PGPORT = '5432'
+   $env:PGDATABASE = 'neondb'
+   $env:PGUSER = 'neondb_owner'
+   $env:PGSSLMODE = 'require'
+   psql -X --file=backend/scripts/upgrade-review-schema.psql
+   ```
+
+   Bash (including Git Bash/WSL):
+
+   ```bash
+   export PGHOST='ep-example.region.aws.neon.tech' PGPORT=5432
+   export PGDATABASE='neondb' PGUSER='neondb_owner' PGSSLMODE=require
+   psql -X --file=backend/scripts/upgrade-review-schema.psql
+   # Equivalent, with GNU Make installed: make backend-upgrade
+   ```
+
+   `psql` prompts for the database password without displaying it. A local
+   password file or an already configured session `PGPASSWORD` also works.
+   Keep passwords out of shell history, command arguments, tracked files, and
+   logs. The command displays the actual database, role, endpoint, and SSL
+   connection, checks the configured database/role, then asks you to type the
+   database name. Confirm the endpoint against Neon too: different projects can
+   have the same database and role names. TCP connections without SSL and Neon
+   pooled endpoints are refused before applying changes.
+3. Wait for `Review schema verified` and a successful exit. The driver checks
+   required columns, functions, index, and enabled trigger wiring. It skips 02
+   when summary objects are ready, so a normal repeat does not rebuild progress.
+   If 02 runs, 03 always follows because 02 replaces a function enhanced by 03.
+   Both files are transactional; SQL errors stop immediately. If interrupted,
+   rerun the same command: an uncommitted file rolls back, and a committed 02 is
+   skipped while missing 03 is applied. Missing columns in existing tables stop
+   for diagnosis/backup recovery rather than declaring a partial schema ready.
+   Readiness checks are structural; they do not certify arbitrary manual changes
+   to function bodies or table constraints. Restore or investigate such drift.
+4. Redeploy/restart the Render service. Verify the startup log no longer reports
+   missing schema objects and `https://<your-service>.onrender.com/health` returns
+   HTTP 200. Then sign in and check the dashboard and a review upload. If the
+   command failed, keep the failed service stopped and resolve the reported SQL
+   error before retrying; do not bypass the server's readiness check.
+
+If `psql` cannot be installed, use Neon's SQL Editor on the verified project,
+branch, and database, with the owner role. Run the **entire** contents of
+`backend/migrations/02_review_summaries.sql`, wait for successful COMMIT, then run
+the **entire** `backend/migrations/03_review_cache_revisions.sql` and wait for its
+COMMIT. Never split these files into individual statements. If you already
+confirmed 02 completed, apply only 03; whenever 02 is reapplied, apply 03 again.
+This manual fallback does not perform the driver's skip/identity checks. Verify
+startup and `/health` after both commits. Do not use `make backend-migrate` for
+routine Neon recovery: it targets the local Docker database and replays all
+files, including 02's history reconciliation.
+
 > FOR PREVIOUS 1.2.0 USERS:
 ### Upgrade an existing PostgreSQL database to v1.3.0
 

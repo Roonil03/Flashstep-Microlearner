@@ -54,6 +54,7 @@ help:
 	@echo "  make backend-down           Stop backend Docker stack"
 	@echo "  make backend-reset          Rebuild backend stack and remove volumes"
 	@echo "  make backend-migrate        Run PostgreSQL migrations"
+	@echo "  make backend-upgrade        Upgrade an existing remote DB using psql and PG* session variables"
 	@echo "  make backend-logs           View backend stack logs"
 	@echo "  make backend-psql           Open psql in the postgres container"
 	@echo "  make backend-run-local      Run Go API on host against dockerized DB"
@@ -161,6 +162,10 @@ backend-reset:
 
 backend-migrate:
 	$(DOCKER) exec flashcards_postgres sh -ec 'for migration in /docker-entrypoint-initdb.d/*.sql; do psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -f "$$migration"; done'
+
+.PHONY: backend-upgrade
+backend-upgrade:
+	@psql -X --file='$(BACKEND_DIR)/scripts/upgrade-review-schema.psql'
 
 backend-logs:
 	cd '$(DEPLOY_DIR)'
