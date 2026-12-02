@@ -144,13 +144,17 @@ operator command below from your own computer. No JWT secret is required.
    have the same database and role names. TCP connections without SSL and Neon
    pooled endpoints are refused before applying changes.
 3. Wait for `Review schema verified` and a successful exit. The driver checks
-   required columns, functions, index, and enabled trigger wiring. It skips 02
-   when summary objects are ready, so a normal repeat does not rebuild progress.
-   If 02 runs, 03 always follows because 02 replaces a function enhanced by 03.
+   required columns, functions, index, and enabled trigger wiring. It accepts
+   three states: a legacy database with no 02/03 objects (apply 02 then 03), a
+   completed 02 with no 03 objects (apply only 03), or both stages ready (skip
+   both). A normal repeat does not rebuild progress. If 02 runs, 03 always
+   follows because 02 replaces a function enhanced by 03.
    Both files are transactional; SQL errors stop immediately. If interrupted,
    rerun the same command: an uncommitted file rolls back, and a committed 02 is
-   skipped while missing 03 is applied. Missing columns in existing tables stop
-   for diagnosis/backup recovery rather than declaring a partial schema ready.
+   skipped while missing 03 is applied. Partial stages, missing columns in
+   existing tables, and missing, disabled, or mismatched triggers/indexes stop
+   before either migration for diagnosis/backup recovery. The driver never
+   treats an incomplete applied stage as permission to rebuild derived data.
    Readiness checks are structural; they do not certify arbitrary manual changes
    to function bodies or table constraints. Restore or investigate such drift.
 4. Redeploy/restart the Render service. Verify the startup log no longer reports
