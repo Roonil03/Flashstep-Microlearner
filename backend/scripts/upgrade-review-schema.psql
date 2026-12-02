@@ -1,0 +1,173 @@
+-- Operator-only entry point; psql 15+. Never run from the web process.
+\set ON_ERROR_STOP on
+\set ECHO none
+\getenv target_database PGDATABASE
+\getenv target_user PGUSER
+\getenv target_host PGHOST
+\if :{?target_database}
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Set PGDATABASE to the existing database name (not a connection URI).'; END $$;
+\endif
+\if :{?target_user}
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Set PGUSER to the database owner role.'; END $$;
+\endif
+\if :{?target_host}
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Set PGHOST to the direct database endpoint.'; END $$;
+\endif
+
+\conninfo
+SELECT current_database() = :'target_database' AND current_user = :'target_user'
+       AND :'target_host' NOT LIKE '%-pooler.%'
+       AND (EXISTS (SELECT 1 FROM pg_stat_ssl WHERE pid = pg_backend_pid() AND ssl)
+            OR inet_server_addr() IS NULL) AS target_ok \gset
+\if :target_ok
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Target identity mismatch, pooled Neon endpoint, or TCP connection without SSL. Use the direct endpoint with PGSSLMODE=require.'; END $$;
+\endif
+\prompt 'Type the database name shown above to upgrade it: ' confirmed_database
+SELECT :'confirmed_database' = current_database() AS confirmed \gset
+\if :confirmed
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Database confirmation did not match; no upgrade applied.'; END $$;
+\endif
+
+-- Leave pg_catalog implicit so it resolves before public, while unqualified
+-- CREATE statements still target public. Keep temporary objects last.
+SET search_path = public, pg_temp;
+SET lock_timeout = '10s';
+-- One session spans both independently transactional migrations. Fail promptly
+-- if another operator is upgrading; disconnect also releases this lock.
+SELECT pg_try_advisory_lock(71234026318002) AS upgrade_lock \gset
+\if :upgrade_lock
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Another review schema upgrade is running. Retry after it finishes.'; END $$;
+\endif
+
+-- Catalog lookups remain valid before and after the migration files commit.
+CREATE TEMP VIEW review_upgrade_columns AS
+SELECT stage, table_name, column_name,
+       to_regclass('public.' || table_name) IS NOT NULL AS table_exists,
+       EXISTS (SELECT 1 FROM pg_attribute
+               WHERE attrelid = to_regclass('public.' || table_name)
+                 AND attname = column_name AND attnum > 0 AND NOT attisdropped) AS ready
+FROM (VALUES
+ ('base','users',ARRAY['is_deleted','updated_at','password_hash']),
+ ('base','decks',ARRAY['user_id','is_deleted','updated_at']),
+ ('base','cards',ARRAY['deck_id','is_deleted','updated_at']),
+ ('base','review_logs',ARRAY['card_id','user_id','created_at']),
+ ('base','user_progress',ARRAY['deck_id']),
+ ('base','user_card_progress',ARRAY['card_id']),
+ ('base','analytics_daily_stats',ARRAY['day']),
+ ('base','analytics_rollups',ARRAY['window_days']),
+ ('summaries','review_card_totals',ARRAY['user_id','card_id','total_reviews','correct_reviews','again_count','hard_count','good_count','easy_count','last_rating','last_reviewed_at','last_created_at','last_id']),
+ ('summaries','review_card_days',ARRAY['user_id','card_id','day','reviews_count']),
+ ('summaries','review_day_totals',ARRAY['user_id','day','reviews_count','correct_count','again_count','hard_count','good_count','easy_count','distinct_cards_reviewed','previous_sum','previous_count','new_sum','new_count']),
+ ('cache','review_user_state',ARRAY['user_id','revision','computed_revision','computed_day','current_streak']),
+ ('cache','review_deck_state',ARRAY['deck_id','revision','computed_revision','computed_day'])
+) required(stage,table_name,columns), unnest(columns) AS column_name;
+
+CREATE TEMP VIEW review_upgrade_readiness AS
+SELECT stage, table_name || '.' || column_name AS object, table_exists AS present, ready
+FROM review_upgrade_columns
+UNION ALL
+SELECT 'summaries', 'apply_review_summary_delta(review_logs,integer)',
+       EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = 'public' AND p.proname = 'apply_review_summary_delta'),
+       to_regprocedure('public.apply_review_summary_delta(public.review_logs,integer)') IS NOT NULL
+UNION ALL
+SELECT 'summaries', 'maintain_review_summaries()',
+       EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = 'public' AND p.proname = 'maintain_review_summaries'),
+       to_regprocedure('public.maintain_review_summaries()') IS NOT NULL
+UNION ALL
+SELECT 'summaries', 'review_logs.trg_review_summaries',
+       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.review_logs')
+               AND tgname = 'trg_review_summaries'), EXISTS (
+ SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.review_logs')
+ AND tgname = 'trg_review_summaries' AND tgenabled IN ('O','A') AND tgtype = 29
+ AND tgfoid = to_regprocedure('public.maintain_review_summaries()') AND NOT tgisinternal
+ AND tgqual IS NULL AND tgnargs = 0)
+UNION ALL
+SELECT 'summaries', 'idx_review_logs_latest_card',
+       to_regclass('public.idx_review_logs_latest_card') IS NOT NULL, EXISTS (
+ SELECT 1 FROM pg_index WHERE indexrelid = to_regclass('public.idx_review_logs_latest_card')
+ AND indrelid = to_regclass('public.review_logs') AND indisvalid AND indisready
+ AND NOT indisunique AND NOT indisprimary AND NOT indisexclusion
+ AND indpred IS NULL AND indexprs IS NULL AND indnkeyatts = 5 AND indnatts = 5
+ AND indoption = '0 0 3 3 3'::int2vector
+ AND (SELECT relam FROM pg_class WHERE oid = indexrelid)
+     = (SELECT oid FROM pg_am WHERE amname = 'btree')
+ AND ARRAY(SELECT pg_get_indexdef(indexrelid, n, true) FROM generate_series(1,5) n)
+     = ARRAY['user_id','card_id','reviewed_at','created_at','id'])
+UNION ALL
+SELECT 'cache', 'invalidate_review_cache(uuid,uuid)',
+       EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = 'public' AND p.proname = 'invalidate_review_cache'),
+       to_regprocedure('public.invalidate_review_cache(uuid,uuid)') IS NOT NULL
+UNION ALL
+SELECT 'cache', 'maintain_review_summaries cache invalidation',
+       EXISTS (SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public.maintain_review_summaries()')
+               AND prosrc LIKE '%invalidate_review_cache%'), EXISTS (
+ SELECT 1 FROM pg_proc WHERE oid = to_regprocedure('public.maintain_review_summaries()')
+ AND regexp_replace(prosrc, '\s', '', 'g') LIKE '%invalidate_review_cache(OLD.user_id,OLD.card_id)%'
+ AND regexp_replace(prosrc, '\s', '', 'g') LIKE '%invalidate_review_cache(NEW.user_id,NEW.card_id)%')
+UNION ALL
+SELECT 'cache', 'invalidate_moved_card_progress()',
+       EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname = 'public' AND p.proname = 'invalidate_moved_card_progress'),
+       to_regprocedure('public.invalidate_moved_card_progress()') IS NOT NULL
+UNION ALL
+SELECT 'cache', 'cards.trg_cards_review_progress',
+       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.cards')
+               AND tgname = 'trg_cards_review_progress'), EXISTS (
+ SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('public.cards')
+ AND tgname = 'trg_cards_review_progress' AND tgenabled IN ('O','A') AND tgtype = 27
+ AND tgfoid = to_regprocedure('public.invalidate_moved_card_progress()') AND NOT tgisinternal
+ AND tgqual IS NULL AND tgnargs = 0
+ AND tgattr::text = (SELECT attnum::text FROM pg_attribute
+                    WHERE attrelid = to_regclass('public.cards') AND attname = 'deck_id'));
+
+SELECT object AS missing FROM review_upgrade_readiness WHERE NOT ready ORDER BY stage, object;
+DO $$ BEGIN
+ IF EXISTS (SELECT 1 FROM review_upgrade_readiness WHERE stage = 'base' AND NOT ready) THEN
+   RAISE EXCEPTION 'Legacy schema is incomplete. This command only upgrades an existing 01_init.sql database.';
+ END IF;
+ IF EXISTS (SELECT 1 FROM review_upgrade_columns WHERE table_exists AND NOT ready) THEN
+   RAISE EXCEPTION 'Existing table has missing columns. Stop and diagnose schema drift or restore a backup; no migration applied.';
+ END IF;
+END $$;
+
+-- Only the three normal committed states are eligible. A missing or malformed
+-- object in an otherwise applied stage is drift, never permission to rebuild it.
+SELECT NOT bool_or(present) FILTER (WHERE stage IN ('summaries','cache')) AS legacy,
+       bool_and(ready) FILTER (WHERE stage = 'summaries')
+       AND NOT bool_or(present) FILTER (WHERE stage = 'cache')
+       AND EXISTS (SELECT 1 FROM pg_proc
+                   WHERE oid = to_regprocedure('public.maintain_review_summaries()')
+                   AND regexp_replace(prosrc, '\s', '', 'g') =
+                     'BEGINIFTG_OPIN(''DELETE'',''UPDATE'')THENPERFORMapply_review_summary_delta(OLD,-1);ENDIF;IFTG_OPIN(''INSERT'',''UPDATE'')THENPERFORMapply_review_summary_delta(NEW,1);ENDIF;RETURNNULL;END;') AS summaries_only,
+       bool_and(ready) AS fully_ready
+FROM review_upgrade_readiness \gset
+\if :fully_ready
+  \echo '02 summary objects ready; skipping history reconciliation.'
+  \echo '03 cache objects ready; skipping migration.'
+\elif :summaries_only
+  \echo '02 summary objects ready; skipping history reconciliation.'
+  \ir ../migrations/03_review_cache_revisions.sql
+\elif :legacy
+  \ir ../migrations/02_review_summaries.sql
+  -- 02 replaces maintain_review_summaries; always restore 03 afterwards.
+  \ir ../migrations/03_review_cache_revisions.sql
+\else
+  DO $$ BEGIN RAISE EXCEPTION 'Unrecognized review schema state (partial objects or schema drift). Stop and diagnose or restore a backup; no migration applied.'; END $$;
+\endif
+
+DO $$ BEGIN
+ IF EXISTS (SELECT 1 FROM review_upgrade_readiness WHERE NOT ready) THEN
+   RAISE EXCEPTION 'Review schema is still incomplete; do not redeploy yet. Inspect the required objects and retry.';
+ END IF;
+END $$;
+SELECT pg_advisory_unlock(71234026318002);
+\echo 'Review schema verified. Redeploy/restart the Render service, then check /health.'
